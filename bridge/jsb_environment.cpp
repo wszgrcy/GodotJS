@@ -1516,7 +1516,7 @@ namespace jsb
         const impl::TryCatch try_catch(isolate);
         jsb_check(instance->IsObject());
         jsb_check(prototype->IsObject());
-        if (instance->SetPrototype(context, prototype).IsNothing())
+        if (impl::Helper::SetPrototype(instance, context, prototype).IsNothing())
         {
             if (try_catch.has_caught())
             {

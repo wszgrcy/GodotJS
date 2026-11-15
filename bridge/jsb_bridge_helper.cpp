@@ -36,7 +36,7 @@ namespace jsb
                 {
                     v8::Local<v8::Value> cross_bind_sym;
                     const v8::Local<v8::Context> context = isolate->GetCurrentContext();
-                    const v8::Local<v8::Value> prototype_val = self->GetPrototype();
+                    const v8::Local<v8::Value> prototype_val = impl::Helper::GetPrototype(self);
                     if (prototype_val.IsEmpty() || !prototype_val->IsObject()) break;
 
                     // read script class id from the javascript Class object (the constructor object)

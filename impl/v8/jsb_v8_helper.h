@@ -23,6 +23,29 @@ namespace jsb::impl
             ).Check();
         }
 
+        // Prototype accessors, spelled differently between the two V8 header sets this
+        // module builds against: V8 14.x (what Node 26 ships) only has the temporary
+        // `...V2` names, V8 15.x dropped the suffix again. These two are the only
+        // difference between the two header sets - every bridge source compiles
+        // against both once these are used.
+        static v8::Maybe<bool> SetPrototype(const v8::Local<v8::Object>& p_object, const v8::Local<v8::Context>& p_context, const v8::Local<v8::Value>& p_prototype)
+        {
+#if V8_VERSION_NEWER_THAN(15, 0, 0)
+            return p_object->SetPrototype(p_context, p_prototype);
+#else
+            return p_object->SetPrototypeV2(p_context, p_prototype);
+#endif
+        }
+
+        static v8::Local<v8::Value> GetPrototype(const v8::Local<v8::Object>& p_object)
+        {
+#if V8_VERSION_NEWER_THAN(15, 0, 0)
+            return p_object->GetPrototype();
+#else
+            return p_object->GetPrototypeV2();
+#endif
+        }
+
         static PackedByteArray to_packed_byte_array(v8::Isolate* isolate, const v8::Local<v8::ArrayBuffer>& array_buffer)
         {
             const size_t size = array_buffer->ByteLength();
