@@ -3,6 +3,7 @@
 #if JSB_WITH_NODE
 
 #include "../../internal/jsb_logger.h"
+#include "../v8/jsb_v8_helper.h"
 
 #include "core/os/os.h"
 #include "core/os/thread.h"
@@ -32,6 +33,59 @@ namespace jsb
         {
             bool g_initialized = false;
             std::unique_ptr<node::MultiIsolatePlatform> g_platform;
+
+            // Node 默认把“没接住的异常”直接当成结杛：写一段报错然后把进程结束掉。游艺不该被
+            // 一个回调里抛出的小错误带走，所以这里挂一个只写日志的处理：错误还是进引擎日志，
+            // 进程继续跑（跟 V8 模式下“报错不杀进程”的表现一致）。
+            // 用户想自己接管，再挂一个 process.on('uncaughtException', ...) 就行，node 会挨个调。
+            void ReportUncaughtException(const v8::FunctionCallbackInfo<v8::Value>& p_info)
+            {
+                v8::Isolate* isolate = p_info.GetIsolate();
+                v8::HandleScope scope(isolate);
+                v8::Local<v8::Context> context = isolate->GetCurrentContext();
+
+                if (context.IsEmpty() || p_info.Length() == 0)
+                {
+                    JSB_LOG(Error, "node: an exception was thrown with no value attached");
+                    return;
+                }
+
+                // 递过来的一般是个 Error；能拿到 stack 就报 stack，信息量更大。
+                v8::Local<v8::Value> error = p_info[0];
+                v8::Local<v8::Value> stack;
+                if (error->IsObject() &&
+                        error.As<v8::Object>()->Get(context, Helper::new_string_ascii(isolate, "stack")).ToLocal(&stack) &&
+                        !stack->IsUndefined())
+                {
+                    error = stack;
+                }
+
+                JSB_LOG(Error,
+                    "node: an exception was not caught by any callback; it was logged instead of ending the process: %s",
+                    Helper::to_string_without_side_effect(isolate, error));
+            }
+
+            // 把上面那个处理挂到 process 上。挂不上就当没这事（Node 自己的默认行为）。
+            void install_uncaught_exception_handler(v8::Isolate* isolate, v8::Local<v8::Context> context)
+            {
+                v8::Local<v8::Value> process_value;
+                v8::Local<v8::Value> on_value;
+                v8::Local<v8::Function> handler;
+
+                if (!context->Global()->Get(context, Helper::new_string_ascii(isolate, "process")).ToLocal(&process_value) ||
+                        !process_value->IsObject() ||
+                        !process_value.As<v8::Object>()->Get(context, Helper::new_string_ascii(isolate, "on")).ToLocal(&on_value) ||
+                        !on_value->IsFunction() ||
+                        !v8::Function::New(context, ReportUncaughtException).ToLocal(&handler))
+                {
+                    JSB_LOG(Verbose, "node: the uncaught exception handler was not installed");
+                    return;
+                }
+
+                v8::Local<v8::Value> argv[] = { Helper::new_string_ascii(isolate, "uncaughtException"), handler.As<v8::Value>() };
+                v8::Local<v8::Value> ignored;
+                on_value.As<v8::Function>()->Call(context, process_value, 2, argv).ToLocal(&ignored);
+            }
 
             String executable_path()
             {
@@ -201,6 +255,8 @@ namespace jsb
                     JSB_LOG(Error, "node: the bootstrap did not finish");
                     return false;
                 }
+
+                install_uncaught_exception_handler(isolate, context);
             }
 
             drain(state, isolate);
