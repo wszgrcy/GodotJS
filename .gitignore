@@ -6,6 +6,7 @@ __pycache__
 
 /lws
 /v8
+/node
 
 /scripts/jsb.*/node_modules
 /scripts/jsb.*/typings

@@ -129,6 +129,257 @@ def validate_library_support(support):
             return (support, details)
     return None
 
+# ---- Node.js 后端 -------------------------------------------------------------
+#
+# 开 `scons jsb_use_node=yes` 之后，JavaScript 跑在 Node 里：除了 V8，还多了 process、
+# libuv 事件循环和 node: 开头的内置模块（fs/crypto/worker...）。Node 自带一份 V8，
+# 所以这个模式下不再用上面那个独立的 v8/ 包，头文件和库全部改从 Node 的包里取。
+#
+# Node 的包（GodotJS-Dependencies 的 node-<版本> 发布）解压到模块目录的 node/ 下，长这样：
+#   node/include/node/                  C++ 头文件（v8 的头文件也在里面）
+#   node/linux.x86_64.release/*.a       编译好的静态库
+#   node/linux.x86_64.release/link.txt  链接清单：哪个库要整包链入、按什么顺序、还要哪些系统库
+#   node/linux.x86_64.release/config.gypi  Node 的构建配置，V8 的编译开关要从这里读
+# 包放在别处也行，用 jsb_node_dir=<路径> 或环境变量 GODOTJS_NODE_DIR 指过来。
+node_version = "26.13.1"
+node_platform_base = jsb_platform + "." + jsb_arch + ".release"
+
+# link.txt 里被跳过的那几份库：Godot 自己也链了 zlib/zstd，同名符号会在链接时撞车。
+# 跳过前核对过：Node 需要的符号 Godot 那份全都提供了，所以跳掉不影响功能。
+# 名单要改就用环境变量 GODOTJS_NODE_SKIP_LIBS（逗号或冒号分隔，写 none 就一份也不跳）。
+node_skip_libs_default = ["libzlib.a", "libzlib_data_chunk_simd.a", "libzlib_adler32_simd.a", "libzstd.a"]
+
+# config.gypi 里的 v8_* 开关 → 编译时要传给头文件的宏。宏名对不上头文件里的写法，
+# V8 的结构体布局就跟库里的不一样，出来的是看不见的错，所以这份表要跟 V8 保持一致。
+node_v8_feature_macros = {
+    "v8_enable_webassembly": "V8_ENABLE_WEBASSEMBLY",
+    "v8_enable_javascript_promise_hooks": "V8_ENABLE_JAVASCRIPT_PROMISE_HOOKS",
+    "v8_enable_pointer_compression": "V8_COMPRESS_POINTERS",
+    "v8_enable_pointer_compression_shared_cage": "V8_COMPRESS_POINTERS_IN_SHARED_CAGE",
+    "v8_enable_sandbox": "V8_ENABLE_SANDBOX",
+    "v8_enable_31bit_smis_on_64bit_arch": "V8_31BIT_SMIS_ON_64BIT_ARCH",
+    "v8_enable_external_code_space": "V8_ENABLE_EXTERNAL_CODE_SPACE",
+    "v8_enable_turbofan": "V8_ENABLE_TURBOFAN",
+    "v8_enable_object_print": "V8_ENABLE_OBJECT_PRINT",
+    "v8_enable_regional_regex": "V8_ENABLE_REGIONAL_REGEX",
+}
+
+
+# 有些库得先加工一下才能链。表里写的是“哪个归档的哪个成员里，哪些全局符号要改成只对自家用”：
+#
+# libffi 会把 dlmalloc 编进自己的 closures.o（默认的 dl 前缀），而 Godot 的 SDL 也用
+# dlmalloc，同样叫 dl*。两份同一个分配器进同一个二进制不会报错，但会搞坏堆：
+# 链接器只收第一个定义，后面的调用却可能进到另一份的内部状态里。把 libffi 那份改成局部
+# 符号，它就只能被自己那份用，两边各用各的，谁也不会误会对家的。（只针对报错的5 个符号，
+# 其余 dl* 本来就不是全局的。）
+node_archive_localizations = {
+    "libffi.a": {
+        "libffi.closures.o": [
+            "dlbulk_free",
+            "dlmalloc_footprint_limit",
+            "dlmalloc_set_footprint_limit",
+            "dlposix_memalign",
+            "dlrealloc_in_place",
+        ],
+    },
+}
+
+
+def localize_archive_symbols(lib_dir, out_dir, archive_name, member_symbols):
+    '''Rebuild one archive with the listed global symbols turned into local ones.'''
+    import tempfile
+
+    src = os.path.join(lib_dir, archive_name)
+    dst = os.path.join(out_dir, archive_name)
+
+    if os.path.isfile(dst) and os.path.getmtime(dst) >= os.path.getmtime(src):
+        return dst
+
+    ar = shutil.which("ar")
+    objcopy = shutil.which("objcopy")
+    check(
+        ar and objcopy,
+        f"Building with Node needs `ar` and `objcopy` (binutils) to patch '{archive_name}'. Install binutils or remove the archive from link.txt.",
+    )
+
+    work = tempfile.mkdtemp(prefix="jsb-node-")
+    try:
+        members = subprocess.run([ar, "t", src], check=True, capture_output=True, text=True).stdout.split()
+        subprocess.run([ar, "x", "--output=" + work, src], check=True)
+
+        for member, symbols in member_symbols.items():
+            member_path = os.path.join(work, member)
+            check(os.path.isfile(member_path), f"'{member}' is not in '{src}', so the symbol fix-up in SCsub is out of date.")
+            command = [objcopy]
+            for symbol in symbols:
+                command.append("--localize-symbol=" + symbol)
+            command.append(member_path)
+            subprocess.run(command, check=True)
+
+        os.makedirs(out_dir, exist_ok=True)
+        # rcD: 重建归档，并且把成员里记录的时间/归属归零，同一份包重复构建出来的是同一个文件
+        tmp = dst + ".tmp"
+        subprocess.run([ar, "rcD", tmp] + members, check=True, cwd=work)
+        shutil.move(tmp, dst)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+    print_info(f"node: rebuilt '{archive_name}' with private copies of {sum(len(v) for v in member_symbols.values())} symbol(s) that Godot also defines")
+    return dst
+
+
+def find_node_bundle():
+    roots = [
+        env.get("jsb_node_dir", ""),
+        os.environ.get("GODOTJS_NODE_DIR", ""),
+        os.path.join(module_path, "node"),
+    ]
+    for root in roots:
+        if not root:
+            continue
+        root = os.path.abspath(root)
+        if os.path.isdir(os.path.join(root, "include", "node")) and os.path.isfile(
+            os.path.join(root, node_platform_base, "link.txt")
+        ):
+            return (root, os.path.join(root, node_platform_base))
+    return None
+
+
+def is_truthy_gypi(value):
+    return value is True or value == 1 or (isinstance(value, str) and value.lower() == "true")
+
+
+def read_node_bundle(root, lib_dir):
+    '''Read link.txt and config.gypi out of a Node bundle.'''
+    import json
+
+    plan = {
+        "root": root,
+        "lib_dir": lib_dir,
+        "whole": [],
+        "plain": [],
+        "system": [],
+        "defines": [],
+        "v8_defines": [],
+    }
+
+    override = os.environ.get("GODOTJS_NODE_SKIP_LIBS", "").strip()
+    if override.lower() == "none":
+        skip = []
+    elif override:
+        skip = [name.strip() for name in override.replace(":", ",").split(",") if name.strip()]
+    else:
+        skip = list(node_skip_libs_default)
+
+    missing = []
+    skipped = []
+    seen = set()
+
+    with open(os.path.join(lib_dir, "link.txt"), "rt", encoding="utf-8") as handle:
+        for line in handle:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            words = line.split()
+            kind = words[0]
+            if kind in ("whole", "plain"):
+                name = words[1]
+                if name in skip:
+                    if os.path.isfile(os.path.join(lib_dir, name)):
+                        skipped.append(name)
+                    continue
+                if name in seen:
+                    continue
+                path = os.path.join(lib_dir, name)
+                if not os.path.isfile(path):
+                    missing.append(name)
+                    continue
+                seen.add(name)
+                plan[kind].append(path)
+
+                fixup = node_archive_localizations.get(name)
+                if fixup:
+                    # 加工后的归档放在包目录下的 .fixed/，不污染原包
+                    out_dir = os.path.join(root, ".fixed", node_platform_base)
+                    plan[kind][-1] = localize_archive_symbols(lib_dir, out_dir, name, fixup)
+            elif kind == "system":
+                plan["system"].extend(words[1:])
+            elif kind == "define":
+                plan["defines"].append(words[1])
+
+    check(not missing, f"The Node bundle at '{root}' is incomplete, these archives listed in link.txt are missing: {', '.join(missing)}")
+
+    gypi_path = os.path.join(lib_dir, "config.gypi")
+    if os.path.isfile(gypi_path):
+        with open(gypi_path, "rt", encoding="utf-8") as handle:
+            # config.gypi 开头是 # 注释，去掉后就是普通 JSON
+            text = "\n".join(line for line in handle.read().splitlines() if not line.strip().startswith("#"))
+        variables = json.loads(text).get("variables", {})
+        for name in sorted(variables):
+            macro = node_v8_feature_macros.get(name)
+            if macro and is_truthy_gypi(variables[name]):
+                plan["v8_defines"].append(f"{macro}=1")
+
+    if skipped:
+        print_info(f"node: {len(skipped)} archive(s) left out of the link (Godot provides the same symbols): {', '.join(skipped)}")
+
+    return plan
+
+
+node_bundle = find_node_bundle() if env["jsb_use_node"] else None
+
+if env["jsb_use_node"]:
+    node_missing_msg = (
+        f"Node.js {node_version} was requested (jsb_use_node=yes) but no bundle was found. "
+        f"Expected '{os.path.join('node', 'include', 'node')}' and "
+        f"'{os.path.join('node', node_platform_base, 'link.txt')}', or point jsb_node_dir / GODOTJS_NODE_DIR "
+        f"at a directory with that layout. The bundle comes from the '{node_version}' release of {deps_url}."
+    )
+    check(node_bundle is not None, node_missing_msg)
+    node_link_plan = read_node_bundle(node_bundle[0], node_bundle[1])
+else:
+    node_link_plan = None
+
+
+def node_link_flags(plan):
+    '''Build the linker words for a Node bundle.
+
+    These have to land after Godot's own objects (Node's archives refer to Godot's zlib etc.),
+    so they go onto the link command line instead of LIBS, where the ordering would be wrong.'''
+    flags = []
+    whole = plan["whole"]
+
+    if env.msvc:
+        for path in whole:
+            flags.append(f"/WHOLEARCHIVE:{path}")
+        flags.extend(plan["plain"])
+    elif jsb_platform == "macos":
+        for path in whole:
+            flags.append(f"-Wl,-force_load,{path}")
+        flags.extend(plan["plain"])
+    else:
+        if whole:
+            flags.append("-Wl,--whole-archive")
+            flags.extend(whole)
+            flags.append("-Wl,--no-whole-archive")
+        flags.extend(plan["plain"])
+
+    flags.extend(plan["system"])
+    return flags
+
+
+def append_to_link_command(env, extra):
+    '''Put `extra` at the very end of the program link command.'''
+    linkcom = env["LINKCOM"]
+    tail = " ".join(extra)
+    if isinstance(linkcom, list):
+        linkcom = list(linkcom)
+        linkcom[-1] = f"{linkcom[-1]} {tail}"
+    else:
+        linkcom = f"{linkcom} {tail}"
+    env["LINKCOM"] = linkcom
+
+
 # def read_macro_value(name: str, def_val = None):
 def read_macro_value(name, def_val = None):
     with open("jsb.config.h", "rt", encoding="utf-8") as input:
@@ -176,20 +427,27 @@ def download_dependency(name, version, target_dir):
     except Exception as e:
         check(False, f"Failed to download or extract {name}: {str(e)}")
 
-if is_library_supported(v8_prebuilt_libs):
+# Node 自带一份 V8，两个后端各用各的包：选了 Node 就不用再去下载/校验独立 V8 包。
+if node_link_plan is None and is_library_supported(v8_prebuilt_libs):
     download_dependency("v8", deps_v8_version, "v8")
     if is_library_supported(lws_prebuilt_libs):
         download_dependency("lws", deps_lws_version, "lws")
 
-v8_support = validate_library_support(v8_prebuilt_libs)
-lws_support = validate_library_support(lws_prebuilt_libs) if v8_support is not None else None
+v8_support = None if node_link_plan is not None else validate_library_support(v8_prebuilt_libs)
+lws_support = validate_library_support(lws_prebuilt_libs) if (v8_support is not None or node_link_plan is not None) else None
 
 jsb_defines = [
     CompileDefines("JSB_USE_TYPESCRIPT", 1 if env["use_typescript"] else 0),
-    CompileDefines("JSB_WITH_V8", 1 if v8_support is not None else 0, [
+    CompileDefines("JSB_WITH_V8", 1 if (v8_support is not None or node_link_plan is not None) else 0, [
         "Use v8 as the javascript engine.",
         "A prebuilt v8 library is required to build the project. ",
         "It should have been automatically downloaded, alternatively you may build it yourself."
+    ]),
+    CompileDefines("JSB_WITH_NODE", 1 if node_link_plan is not None else 0, [
+        "Run the JavaScript on Node.js instead of a standalone V8 build.",
+        "The v8 binding layer is unchanged; on top of it the engine now owns a Node environment:",
+        "process, the libuv event loop (pumped once per engine frame) and the node: builtin modules.",
+        "Node brings its own V8, so JSB_WITH_V8 stays 1 and the v8/ bundle is not used.",
     ]),
     CompileDefines("JSB_WITH_WEB", 1 if jsb_platform == "web" else 0, [
         "Use the host browser's javascript engine.",
@@ -222,7 +480,7 @@ def is_defined(name, value = 1):
 zero_terminated = is_defined("JSB_WITH_WEB")
 
 print("compiling:", module_name)
-print("javascript engine:", "v8" if is_defined("JSB_WITH_V8") else "web" if is_defined("JSB_WITH_WEB") else "none")
+print("javascript engine:", "node" if is_defined("JSB_WITH_NODE") else "v8" if is_defined("JSB_WITH_V8") else "web" if is_defined("JSB_WITH_WEB") else "none")
 print("websocket lib:", "lws" if is_defined("JSB_WITH_LWS") and is_defined("JSB_WITH_V8") else "none")
 print("platform:", jsb_platform)
 print("arch:", jsb_arch)
@@ -462,6 +720,20 @@ if not env["skip_js_runtime"]:
     print(subprocess.run([pnpm_command, "install"], check=True))
     print(subprocess.run([pnpm_command, "build"], check=True))
 
+def use_cxx20_for_v8_headers():
+    '''V8's headers (both the 15.x bundle and the one Node brings) refuse C++17:
+    v8config.h has a hard `#error` for `__cplusplus <= 201703L`. Godot prepends
+    `-std=gnu++17` / `/std:c++17` in SConstruct, so the module has to override it.'''
+    if env.msvc:
+        # two /std: flags would fight each other, so drop the engine's one first
+        if "/std:c++17" in env_jsb["CXXFLAGS"]:
+            env_jsb["CXXFLAGS"].remove("/std:c++17")
+        env_jsb.Append(CXXFLAGS=["/std:c++20"])
+    else:
+        # appended, so it wins over the prepended -std=gnu++17
+        env_jsb.Append(CXXFLAGS=["-std=gnu++20"])
+
+
 if v8_support is not None:
     # it seems godot always links MT_StaticRelease even if env["dev_build"]
     # it seems v8_monolith must be compiled with `use_rtti=true` explicitly, or the linker will fail on `v8::ArrayBuffer::Allocator`
@@ -491,17 +763,8 @@ if v8_support is not None:
     else:
         check(False, f'v8 is not supported on {env["platform"]}')
 
-    # V8 15.x headers demand C++20 (include/v8config.h errors out on anything
-    # older). Godot prepends `-std=gnu++17` / `/std:c++17` in SConstruct, so the
-    # module has to override it for its own sources.
-    if env.msvc:
-        # two /std: flags would fight each other, so drop the engine's one first
-        if "/std:c++17" in env_jsb["CXXFLAGS"]:
-            env_jsb["CXXFLAGS"].remove("/std:c++17")
-        env_jsb.Append(CXXFLAGS=["/std:c++20"])
-    else:
-        # appended, so it wins over the prepended -std=gnu++17
-        env_jsb.Append(CXXFLAGS=["-std=gnu++20"])
+    # V8 15.x headers demand C++20 (see use_cxx20_for_v8_headers).
+    use_cxx20_for_v8_headers()
 
     # V8 15.x performs 128-bit compare-and-swap on objects that are only 8 bytes
     # aligned, so the compiler emits calls to the generic __atomic_* helpers
@@ -524,6 +787,23 @@ if v8_support is not None:
     env_jsb.Append(CPPPATH=[f"#modules/{module_name}/v8/include"])
     env_jsb.Append(CPPPATH=["v8/include"])
     env_jsb.add_source_files(module_obj, "impl/v8/*.cpp")
+
+if node_link_plan is not None:
+    use_cxx20_for_v8_headers()
+
+    # Node 的包里已经带好 V8 的头文件和库，绑层代码换头文件目录编译。
+    # 宏全部取自 Node 包（link.txt 的 define 行 + config.gypi 的 v8_* 开关）：
+    # 这里不能自己探，探错了头文件里的结构体布局就跟库里的不一样。
+    # 特别注意 V8_COMPRESS_POINTERS：这份 Node 的 V8 没开指针压缩，给它定义了宏就是错的。
+    env_jsb.Append(CPPPATH=[f"#modules/{module_name}/node/include/node"])
+    env_jsb.AppendUnique(CPPDEFINES=node_link_plan["defines"] + node_link_plan["v8_defines"])
+    env_jsb.add_source_files(module_obj, "impl/v8/*.cpp")
+    env_jsb.add_source_files(module_obj, "impl/node/*.cpp")
+    env_jsb.AppendUnique(CPPDEFINES=["JSB_WITH_NODE=1"])
+
+    # 链接：Node 的库要排在 Godot 自己的目标文件后面（Node 反过来引用 Godot 链的 zlib），
+    # LIBS 会被排到前面去，所以这里直接拼到链接命令行末尾。
+    append_to_link_command(env, node_link_flags(node_link_plan))
 
 # lws
 if is_defined("JSB_WITH_LWS"):

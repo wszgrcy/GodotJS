@@ -3,11 +3,13 @@
 #include "jsb_v8_pch.h"
 
 #include "../../internal/jsb_settings.h"
+#include "../node/jsb_node.h"
 #include "core/config/project_settings.h"
 #include "core/io/file_access.h"
 
 namespace jsb::impl
 {
+#if !JSB_WITH_NODE
     namespace
     {
         // 把配置里写的路径换成 V8 能用的真实文件路径。V8 只认文件系统路径（没有“给它一块内存”的入口），
@@ -157,17 +159,26 @@ namespace jsb::impl
             }
         }
     }
+#endif
 
     struct GlobalInitialize
     {
+#if !JSB_WITH_NODE
 #if JSB_V8_CPPGC
         std::unique_ptr<cppgc::DefaultPlatform> platform = std::make_unique<cppgc::DefaultPlatform>();
 #else
         std::unique_ptr<v8::Platform> platform = v8::platform::NewDefaultPlatform();
 #endif
+#endif
 
         GlobalInitialize()
         {
+#if JSB_WITH_NODE
+            // Node 模式下 V8 的 platform 与 V8::Initialize 都归 Node 管（见 impl/node/jsb_node.cpp）：
+            // 这里再建一份 platform、或者再 Initialize 一次，V8 都不认。
+            // ICU 也不用管：Node 的语言数据编在它自己的库里，不找 icudtl.dat。
+            jsb_ensure(Node::initialize());
+#else
             initialize_icu_data();
 
 #if JSB_EXPOSE_GC_FOR_TESTING
@@ -188,23 +199,30 @@ namespace jsb::impl
 #endif
 
             v8::V8::Initialize();
+#endif
         }
 
         //NOTE never called in the current implementation
         ~GlobalInitialize()
         {
-#if JSB_V8_CPPGC
+#if JSB_V8_CPPGC && !JSB_WITH_NODE
             cppgc::ShutdownProcess();
 #endif
         }
 
         static v8::Platform* get_platform()
         {
+            // 谁先来拿 platform，谁就把全局初始化跑一遍（这个静态局部变量就是入口）
             static GlobalInitialize global_initialize;
+#if JSB_WITH_NODE
+            // node 模式：platform 是 Node 建的，不是上面这个结构自己建的
+            return Node::platform();
+#else
 #if JSB_V8_CPPGC
             return global_initialize.platform->GetV8Platform();
 #else
             return global_initialize.platform.get();
+#endif
 #endif
         }
 

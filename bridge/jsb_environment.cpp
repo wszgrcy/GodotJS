@@ -14,6 +14,9 @@
 #include "jsb_amd_module_loader.h"
 #include "jsb_native_esm_resolver.h"
 #include "jsb_thread_safe_for_nodes_scope.h"
+#include "jsb_node_module_resolver.h"
+
+#include "../impl/node/jsb_node.h"
 
 #include "../internal/jsb_path_util.h"
 #include "../internal/jsb_class_util.h"
@@ -281,7 +284,22 @@ namespace jsb
         if (p_params.type == Type::Worker) flags_ |= EF_Worker;
         else if (p_params.type == Type::Shadow) flags_ |= EF_Shadow;
 
+#if JSB_WITH_NODE
+        // 主环境的 isolate 交给 node 建：它要按 node 的方式算堆大小、配 allocator、登记到 platform。
+        // Worker/Shadow 还是 GodotJS 自己建 isolate（GodotJS 的 Worker 和 node:worker_threads 是两套东西），
+        // 但同样要登记到 node 的 platform 上，不然 V8 编译这个 isolate 时找不到后台任务队列。
+        if (p_params.type == Type::Default)
+        {
+            node_ = impl::Node::create_main_isolate(isolate_);
+            jsb_checkf(node_, "cannot start the Node environment");
+        }
+        else
+        {
+            node_ = impl::Node::attach(isolate_, create_params, p_params.type == Type::Worker);
+        }
+#else
         isolate_ = v8::Isolate::New(create_params);
+#endif
         isolate_->SetData(kIsolateEmbedderData, this);
         isolate_->SetPromiseRejectCallback(PromiseRejectCallback_);
 #if JSB_PRINT_GC_TIME
@@ -310,12 +328,27 @@ namespace jsb
 
                 JSB_BENCHMARK_SCOPE(JSRealm, Construct);
 
-                const v8::Local<v8::Context> context = v8::Context::New(isolate_);
+#if JSB_WITH_NODE
+                v8::Local<v8::Context> context = impl::Node::create_context(node_, isolate_);
+#else
+                v8::Local<v8::Context> context = v8::Context::New(isolate_);
+#endif
                 const v8::Context::Scope context_scope(context);
                 const v8::Local<v8::Object> global = context->Global();
 
                 context->SetAlignedPointerInEmbedderData(kContextEmbedderData, this, v8::kEmbedderDataTypeTagDefault);
                 context_.Reset(isolate_, context);
+
+#if JSB_WITH_NODE
+                // 让 node 把 process、console、定时器这些全局装上。这里顺便把未处理拒绝的回调换回来：
+                // node 默认会把未处理的 Promise 拒绝当致命错误，那会让整个进程退出；
+                // 游戏里这种时候只能报错，不能把玩家的游戏关掉。
+                if (p_params.type == Type::Default)
+                {
+                    jsb_checkf(impl::Node::start_main(node_, isolate_, context), "cannot load the Node environment");
+                    isolate_->SetPromiseRejectCallback(PromiseRejectCallback_);
+                }
+#endif
 
                 // init module cache, and register the global 'require' function
                 {
@@ -450,7 +483,13 @@ namespace jsb
         // cleanup all class templates (must do after objects cleaned up)
         native_classes_.clear();
 
+        //NOTE make sure that the isolate is not used in the bindings (such as Callable)
+#if JSB_WITH_NODE
+        // 登记在 node platform 上的 isolate 不能直接 Dispose：要先解除登记（内部会顺带释放 isolate）
+        impl::Node::dispose_isolate(node_, isolate_);
+#else
         isolate_->Dispose();
+#endif
         isolate_ = nullptr;
 
         variant_allocator_.drain();
@@ -458,6 +497,11 @@ namespace jsb
 
     void Environment::init()
     {
+#if JSB_WITH_NODE
+        // `node:fs` 这种写法只可能是 Node 的内置模块，先收掉，免得白跑一圈 res:// 查找
+        this->add_module_resolver<NodeModuleResolver>(/* p_prefix_only = */ true);
+#endif
+
 #if JSB_NATIVE_ESM && JSB_WITH_V8
         // 排在第一个，`.mjs` 先被原生 ESM 解析器抢走，其余扩展名仍然走下面的 CommonJS 解析器
         this->add_module_resolver<jsb::NativeESMModuleResolver>()
@@ -473,6 +517,11 @@ namespace jsb
             .add_search_path("res://") // use the root directory as custom lib path by default
             .add_search_path("res://node_modules") // so far, it's the only supported path for node_modules in GodotJS
         ;
+
+#if JSB_WITH_NODE
+        // 最后才轮到不带前缀的内置模块名（fs / os）：项目里同名文件/包先命中。
+        this->add_module_resolver<NodeModuleResolver>();
+#endif
 
         // load internal scripts (jsb.core, jsb.editor.main, jsb.editor.codegen)
         static constexpr char kRuntimeBundleFile[] = "jsb.runtime.bundle.js";
@@ -496,6 +545,18 @@ namespace jsb
         JSB_LOG(Verbose, "disposing Environment %s", (uintptr_t) id());
 
         flags_ |= EF_PreDispose;
+
+#if JSB_WITH_NODE
+        {
+            // 收摊顺序照 node 自己嵌 node 的做法：先在 isolate 与 context 还进入着的时候把 JS 世界关掉
+            // （process 的 exit 钩子要执行 JS），环境放完才动 context 与 isolate。
+            v8::Isolate::Scope isolate_scope(isolate_);
+            v8::HandleScope handle_scope(isolate_);
+            v8::Local<v8::Context> context = context_.Get(isolate_);
+            v8::Context::Scope context_scope(context);
+            impl::Node::stop_main(node_, isolate_);
+        }
+#endif
         // destroy context
         {
             v8::Isolate* isolate = this->isolate_;
@@ -551,6 +612,11 @@ namespace jsb
 
     void Environment::update()
     {
+#if JSB_WITH_NODE
+        // node 的定时器、异步 IO 排在 libuv 循环和它的线程池里，每帧各转一轮
+        impl::Node::pump(node_, isolate_, context_);
+#endif
+
 #if JSB_WITH_ESSENTIALS
         const uint64_t now_usec = OS::get_singleton()->get_ticks_usec();
         if (!timer_clock_baselined_)
@@ -1240,7 +1306,8 @@ namespace jsb
 
         // Resolve bare specifiers against parent-relative node_modules chains first.
         // This mirrors Node-like lookup and supports non-hoisted pnpm/yarn layouts.
-        if (!is_relative_module_id && !is_absolute_module_id && p_parent_id.begins_with("res://"))
+        // `node:` 开头的是 Node 自带模块，res:// 下那一串 node_modules 自始至终不可能命中，跳过。
+        if (!is_relative_module_id && !is_absolute_module_id && !p_module_id.begins_with("node:") && p_parent_id.begins_with("res://"))
         {
             auto get_parent_lookup_dir = [](const String& p_dir) -> String
             {

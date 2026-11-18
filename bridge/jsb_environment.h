@@ -32,6 +32,14 @@ namespace jsb
     enum : uint32_t { kIsolateEmbedderData = 0, };
     enum : uint32_t { kContextEmbedderData = 0, };
 
+#if JSB_WITH_NODE
+    namespace impl
+    {
+        // 字段只在 impl/node/jsb_node.cpp 里，这里只需要一个指针
+        struct NodeState;
+    }
+#endif
+
     // pre-allocated Symbols which usually used as key of Object to store some hidden info on it.
     namespace Symbols
     {
@@ -121,6 +129,12 @@ namespace jsb
 
         v8::Isolate* isolate_;
         v8::Global<v8::Context> context_;
+
+#if JSB_WITH_NODE
+        // Node 这边给这个环境记的账。主环境有完整的 node 环境；Worker/Shadow 没有，
+        // 但它们的 isolate 也得登记在 Node 的 platform 上，所以也一样有这份。
+        impl::NodeState* node_ = nullptr;
+#endif
 
         ArrayBufferAllocator allocator_;
 
@@ -301,6 +315,11 @@ namespace jsb
         jsb_force_inline v8::Isolate* get_isolate() const { return isolate_; }
         jsb_force_inline v8::Local<v8::Context> get_context() const { return context_.Get(isolate_); }
         jsb_force_inline EnvironmentID id() const { return (EnvironmentID) this; }
+
+#if JSB_WITH_NODE
+        // Node 那边的账（没有 Node 环境时只需要用它拿 require）
+        jsb_force_inline impl::NodeState* node_state() const { return node_; }
+#endif
 
         jsb_force_inline internal::VariantInfoCollection& get_variant_info_collection() { return variant_info_collection_; }
 

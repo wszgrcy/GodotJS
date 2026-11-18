@@ -10,12 +10,14 @@ def can_build(env, platform):
     return True
 
 def get_opts(platform):
-    from SCons.Variables import BoolVariable, EnumVariable
+    from SCons.Variables import BoolVariable, EnumVariable, PathVariable
 
     return [
         BoolVariable("skip_js_runtime", "Skip building GodotJS JavaScript runtime files", False),
         BoolVariable("use_typescript", "Build with typescript support (enabled by default)", True),
         BoolVariable("jsb_native_esm", "Enable the native ESM module resolver (.mjs and .js declared as module by package.json; V8 only, additive)", False),
+        BoolVariable("jsb_use_node", "Run JavaScript on Node.js (node: builtins, process, libuv) instead of the standalone V8 build", False),
+        PathVariable("jsb_node_dir", "Directory holding the prebuilt Node.js bundle (include/node plus <platform>.<arch>.release)", "", PathVariable.PathAccept),
     ]
 
 def configure(env):
