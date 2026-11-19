@@ -40,7 +40,6 @@ jsb_arch = env["arch"]
 # `__cplusplus <= 201703L` and no macro turns it off, so the module env gets
 # `-std=gnu++20` further down in this file (Godot itself stays on gnu++17).
 deps_release_tag = "1.4.0"
-deps_v8_version = "15.7.112.12"
 deps_lws_version = "4.3"
 deps_url = "https://github.com/wszgrcy/GodotJS-Dependencies/releases"
 module_path = os.path.dirname(os.path.abspath("jsb.h"))
@@ -70,21 +69,6 @@ deps_local_dir = _find_local_deps_dir()
 # it'll fail if the path contains '.' or any other characters invalid as variable name
 # detect and rename them for better compatibility
 
-v8_prebuilt_libs = LibraryDescriptor("v8", \
-[
-    LibraryDetails("windows", "x86_64", "v8_monolith.lib",  "_"),
-    LibraryDetails("windows", "arm64",  "v8_monolith.lib",  "_"),
-    LibraryDetails("linux",   "x86_64", "libv8_monolith.a", "."),
-    LibraryDetails("linux",   "arm64",  "libv8_monolith.a", "."),
-    LibraryDetails("macos",   "x86_64", "libv8_monolith.a", "."),
-    LibraryDetails("macos",   "arm64",  "libv8_monolith.a", "."),
-    LibraryDetails("ios",     "x86_64", "libv8_monolith.a", "."),
-    LibraryDetails("ios",     "arm64",  "libv8_monolith.a", "."),
-    LibraryDetails("ios",     "arm32",  "libv8_monolith.a", "."),
-    LibraryDetails("android", "x86_64", "libv8_monolith.a", "."),
-    LibraryDetails("android", "arm64",  "libv8_monolith.a", "."),
-    LibraryDetails("android", "arm32",  "libv8_monolith.a", "."),
-])
 lws_prebuilt_libs = LibraryDescriptor("lws", \
 [
     LibraryDetails("windows", "x86_64", "websockets_static.lib",  "_"),
@@ -326,19 +310,72 @@ def read_node_bundle(root, lib_dir):
     return plan
 
 
-node_bundle = find_node_bundle() if env["jsb_use_node"] else None
+def download_node_bundle():
+    '''Unpacks this platform's Node bundle into the module when it isn't on disk yet.
 
-if env["jsb_use_node"]:
-    node_missing_msg = (
-        f"Node.js {node_version} was requested (jsb_use_node=yes) but no bundle was found. "
-        f"Expected '{os.path.join('node', 'include', 'node')}' and "
-        f"'{os.path.join('node', node_platform_base, 'link.txt')}', or point jsb_node_dir / GODOTJS_NODE_DIR "
-        f"at a directory with that layout. The bundle comes from the '{node_version}' release of {deps_url}."
-    )
+    The bundle is published per platform and architecture as a zstd tarball whose top
+    level directory is the module's own `node/`:
+      node_<version>_<platform>.<arch>.tar.zst
+    A bundle already placed in `node/`, one pointed at by jsb_node_dir / GODOTJS_NODE_DIR,
+    or an archive sitting in GODOTJS_DEPS_DIR is used instead of downloading.
+    '''
+    if find_node_bundle() is not None:
+        return
+
+    filename = f"node_{node_version}_{jsb_platform}.{jsb_arch}.tar.zst"
+    url = f"{deps_url}/download/node-{node_version}/{filename}"
+    local_path = os.path.join(deps_local_dir, filename) if deps_local_dir else ""
+
+    print_info(f"Node bundle is not in 'node/', looking for '{filename}'.")
+
+    try:
+        if local_path and os.path.isfile(local_path):
+            print_info(f"Using {local_path} ...")
+            archive = local_path
+        else:
+            print_info(f"Downloading {filename} from {url} ...")
+            urllib.request.urlretrieve(url, filename)
+            archive = filename
+
+        print_info(f"Extracting {filename} ...")
+        subprocess.run(["tar", "--zstd", "-xf", archive, "-C", "."], check=True)
+
+        if archive == filename and os.path.exists(filename):
+            os.remove(filename)
+
+        print_info(f"Successfully installed the Node bundle for {jsb_platform}.{jsb_arch}.")
+    except Exception as e:
+        check(False, f"Failed to download or extract the Node bundle ({filename}): {str(e)}. "
+                     f"Unpack the bundle into 'node/' yourself, or point jsb_node_dir / GODOTJS_NODE_DIR at it.")
+
+
+# 以前拿 jsb_use_node 在两个后端之间切，现在没得切了：传了个表示“不要 Node”的值就直接报错，
+# 以前提过这个参数的人会以为能切回去，不报错他会拿着一个实际不存在的配置去排错。
+try:
+    # 这个开关已经不是注册的选项了，只在命令行参数里能翻到
+    _stale_use_node = str(ARGUMENTS.get("jsb_use_node", "")).strip().lower()  # noqa: F821
+except NameError:
+    _stale_use_node = str(env.get("jsb_use_node", "")).strip().lower()
+if _stale_use_node in ("no", "0", "false", "off"):
+    check(False, "jsb_use_node is gone: this branch only builds the Node.js engine. "
+                 "For the standalone V8 build, take an earlier release (or its git history).")
+
+# 原生平台的 JS 运行时只有 Node 这一个（原来的独立 V8 后端已经移掉，要用那条路请取之前的制品）。
+# web 平台跑在浏览器里，用的是浏览器自己的 JS 引擎，不需要这个包。
+node_missing_msg = (
+    f"The Node.js {node_version} bundle was not found. "
+    f"Expected '{os.path.join('node', 'include', 'node')}' and "
+    f"'{os.path.join('node', node_platform_base, 'link.txt')}', or point jsb_node_dir / GODOTJS_NODE_DIR "
+    f"at a directory with that layout. The bundle comes from the '{node_version}' release of {deps_url}."
+)
+
+if jsb_platform == "web":
+    node_link_plan = None
+else:
+    download_node_bundle()
+    node_bundle = find_node_bundle()
     check(node_bundle is not None, node_missing_msg)
     node_link_plan = read_node_bundle(node_bundle[0], node_bundle[1])
-else:
-    node_link_plan = None
 
 
 def node_link_flags(plan):
@@ -427,27 +464,22 @@ def download_dependency(name, version, target_dir):
     except Exception as e:
         check(False, f"Failed to download or extract {name}: {str(e)}")
 
-# Node 自带一份 V8，两个后端各用各的包：选了 Node 就不用再去下载/校验独立 V8 包。
-if node_link_plan is None and is_library_supported(v8_prebuilt_libs):
-    download_dependency("v8", deps_v8_version, "v8")
-    if is_library_supported(lws_prebuilt_libs):
-        download_dependency("lws", deps_lws_version, "lws")
+# Node 自带 V8，引擎头文件与库全仍来自 Node 的包；调试桥用的 lws 仍旧单独取。
+if is_library_supported(lws_prebuilt_libs):
+    download_dependency("lws", deps_lws_version, "lws")
 
-v8_support = None if node_link_plan is not None else validate_library_support(v8_prebuilt_libs)
-lws_support = validate_library_support(lws_prebuilt_libs) if (v8_support is not None or node_link_plan is not None) else None
+lws_support = validate_library_support(lws_prebuilt_libs) if node_link_plan is not None else None
 
 jsb_defines = [
     CompileDefines("JSB_USE_TYPESCRIPT", 1 if env["use_typescript"] else 0),
-    CompileDefines("JSB_WITH_V8", 1 if (v8_support is not None or node_link_plan is not None) else 0, [
-        "Use v8 as the javascript engine.",
-        "A prebuilt v8 library is required to build the project. ",
-        "It should have been automatically downloaded, alternatively you may build it yourself."
+    CompileDefines("JSB_WITH_V8", 1 if node_link_plan is not None else 0, [
+        "The v8 C++ API binding layer is compiled in. It is the v8 that ships inside the Node.js bundle.",
+        "Point jsb_node_dir / GODOTJS_NODE_DIR at the Node bundle if it is not in the module's node/ directory.",
     ]),
     CompileDefines("JSB_WITH_NODE", 1 if node_link_plan is not None else 0, [
-        "Run the JavaScript on Node.js instead of a standalone V8 build.",
-        "The v8 binding layer is unchanged; on top of it the engine now owns a Node environment:",
-        "process, the libuv event loop (pumped once per engine frame) and the node: builtin modules.",
-        "Node brings its own V8, so JSB_WITH_V8 stays 1 and the v8/ bundle is not used.",
+        "Run the JavaScript on Node.js: process, the libuv event loop (pumped once per engine frame)",
+        "and the node: builtin modules. The v8 binding layer is unchanged, the engine just owns a Node",
+        "environment on top of it. This is the only native JavaScript engine this module supports.",
     ]),
     CompileDefines("JSB_WITH_WEB", 1 if jsb_platform == "web" else 0, [
         "Use the host browser's javascript engine.",
@@ -480,7 +512,7 @@ def is_defined(name, value = 1):
 zero_terminated = is_defined("JSB_WITH_WEB")
 
 print("compiling:", module_name)
-print("javascript engine:", "node" if is_defined("JSB_WITH_NODE") else "v8" if is_defined("JSB_WITH_V8") else "web" if is_defined("JSB_WITH_WEB") else "none")
+print("javascript engine:", "node" if is_defined("JSB_WITH_NODE") else "web" if is_defined("JSB_WITH_WEB") else "none")
 print("websocket lib:", "lws" if is_defined("JSB_WITH_LWS") and is_defined("JSB_WITH_V8") else "none")
 print("platform:", jsb_platform)
 print("arch:", jsb_arch)
@@ -733,60 +765,6 @@ def use_cxx20_for_v8_headers():
         # appended, so it wins over the prepended -std=gnu++17
         env_jsb.Append(CXXFLAGS=["-std=gnu++20"])
 
-
-if v8_support is not None:
-    # it seems godot always links MT_StaticRelease even if env["dev_build"]
-    # it seems v8_monolith must be compiled with `use_rtti=true` explicitly, or the linker will fail on `v8::ArrayBuffer::Allocator`
-
-    # check existence of v8 (since it's setup manually)
-    v8_missing_msg = f"The v8 engine is not found in GodotJS, please build it initially or download the prebuilt v8 library from {deps_url}"
-    v8_basename = v8_support[1].platform_base()
-    v8_lib_path = f"v8/{v8_basename}/{v8_support[1].libname}"
-    check(os.path.exists("v8/include/v8.h"), v8_missing_msg)
-    check(os.path.exists(v8_lib_path), v8_missing_msg)
-
-    # ICU 数据（Intl.* 与 Date.prototype.toLocale* 要用）不在 .a 里，是一个单独的 icudtl.dat，
-    # 运行时要在可执行文件旁边找到它（或用环境变量 GODOTJS_ICU_DATA 指到具体文件）。
-    # 这里顺手拷一份到 bin/，本地跑引擎就能直接用；导出游戏时由导出预设把同一个文件带进产物，
-    # macOS 的 .app 与 iOS/Android 的包体同理（放不进可执行文件旁边时就用 GODOTJS_ICU_DATA）。
-    icu_data_src = f"v8/{v8_basename}/icudtl.dat"
-    icu_data_dst = os.path.join(env.Dir("#bin").abspath, "icudtl.dat")
-    if os.path.exists(icu_data_src):
-        os.makedirs(os.path.dirname(icu_data_dst), exist_ok=True)
-        shutil.copyfile(icu_data_src, icu_data_dst)
-
-    if jsb_platform == "macos":
-        env.Append(LIBPATH=[f'#modules/{module_name}/v8/{v8_basename}'])
-        env.Append(LINKFLAGS=["-lv8_monolith"])
-    elif jsb_platform in ["linux", "windows", "android", "ios"]:
-        env.Append(LIBS=[File(v8_lib_path)])
-    else:
-        check(False, f'v8 is not supported on {env["platform"]}')
-
-    # V8 15.x headers demand C++20 (see use_cxx20_for_v8_headers).
-    use_cxx20_for_v8_headers()
-
-    # V8 15.x performs 128-bit compare-and-swap on objects that are only 8 bytes
-    # aligned, so the compiler emits calls to the generic __atomic_* helpers
-    # instead of a `cmpxchg16b` instruction. Those live in libatomic, which is not
-    # part of the monolith. Apple toolchains do not ship libatomic, so they are
-    # left alone until a build proves they need it.
-    if jsb_platform in ["linux", "android"] and not env.msvc:
-        env.Append(LIBS=["atomic"])
-
-    # platform-specific defines
-    if jsb_platform == "windows":
-        env.Append(LINKFLAGS=["winmm.lib", "Dbghelp.lib"])
-    if jsb_platform not in ["ios", "android"]:
-        env_jsb.AppendUnique(CPPDEFINES=["V8_COMPRESS_POINTERS"])
-
-    # env_jsb.AppendUnique(CPPDEFINES=["V8_ENABLE_TURBOFAN"])
-    env_jsb.AppendUnique(CPPDEFINES=["_ITERATOR_DEBUG_LEVEL=0"])
-
-    # headers
-    env_jsb.Append(CPPPATH=[f"#modules/{module_name}/v8/include"])
-    env_jsb.Append(CPPPATH=["v8/include"])
-    env_jsb.add_source_files(module_obj, "impl/v8/*.cpp")
 
 if node_link_plan is not None:
     use_cxx20_for_v8_headers()

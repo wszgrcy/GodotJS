@@ -1,4 +1,4 @@
-import { Node, ProjectSettings } from "godot";
+import { Node } from "godot";
 
 // 判负靠这行 sentinel：runner 要求输出里必须出现 COMPLETED，且一旦出现 FAILED 就判失败。
 const FAILURE_SENTINEL = "GODOTJS_TEST_PROJECT_FAILED";
@@ -27,14 +27,14 @@ function attempt(label: string, fn: () => string) {
 }
 
 /**
- * 覆盖 ICU 数据到位之后的 Intl 与 Unicode 正则。
+ * 覆盖 Intl 与 Unicode 正则。
  *
- * V8 的 ICU 语言资源是一个单独的 icudtl.dat，不在预编译的 V8 库里，V8 也不会自己去找它。
- * 引擎启动时没把它加载上，后果不是可捕获的报错：Intl.* 全部抛 "Internal error. Icu error."，
- * 而 Date.prototype.toLocaleDateString 会被 V8 当成内存耗尽，直接终止整个进程。
- * 所以这组用例既验"功能能用"，也顺带验数据文件真的跟着引擎一起装好了。
+ * 语言数据（ICU）已经编在 JS 运行时自带的静态库里，不再需要一个单独的数据文件。
+ * 数据没到位时后果不是可捕获的报错：Intl.* 全部抛 "Internal error. Icu error."，
+ * 而 Date.prototype.toLocaleDateString 会被当成内存耗尽，直接终止整个进程。
+ * 所以这组用例验的是“数据真的跟着运行时一起到位了”。
  *
- * 运行时没有 Intl 时整组跳过：这些断言只对编进 ICU 的 V8 有意义。
+ * 运行时没有 Intl 时整组跳过：这些断言只对编进 ICU 的运行时有意义。
  */
 export default class TestIntl extends Node {
     _ready() {
@@ -44,12 +44,7 @@ export default class TestIntl extends Node {
                 return;
             }
 
-            // 键名被改的话，用户按文档填的路径会静默失效（填了不报错、Intl 依旧坏），所以钉一下。
-            const configured = ProjectSettings.get_setting("GodotJS/runtime/intl/icu_data_path");
-            check("项目设置里有 ICU 数据路径这一项", typeof configured === "string",
-                `实际类型 ${typeof configured}`);
-
-            // Unicode 属性转义用的是 ICU 编死的字符属性表，不需要 icudtl.dat，
+            // Unicode 属性转义用的是 ICU 编死的字符属性表，
             // 但它和下面几项同属"ICU 有没有编进 V8"这一件事，放在一起看更完整。
             check("\\p{Script=Han} 匹配汉字", /\p{Script=Han}/u.test("中"), "汉字没匹配上");
             check("\\p{Script=Han} 不匹配拉丁字母", !/\p{Script=Han}/u.test("A"), "拉丁字母竟然匹配了");
