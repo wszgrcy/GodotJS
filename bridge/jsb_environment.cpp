@@ -676,7 +676,15 @@ namespace jsb
         if (flags_ & EF_MicrotaskCheckpoint)
         {
             flags_ &= ~EF_MicrotaskCheckpoint;
-            isolate_->PerformMicrotaskCheckpoint();
+            if (!context_.IsEmpty())
+            {
+                // 跑微任务时 V8 要求已经进入了上下文：`async` 函数 await 后面那一半就是靠微任务
+                // 接上的，没进入上下文就接，拿到的是空上下文。这里自己套一层，不指望调用方进入过。
+                v8::HandleScope handle_scope(isolate_);
+                const v8::Local<v8::Context> context = context_.Get(isolate_);
+                const v8::Context::Scope context_scope(context);
+                isolate_->PerformMicrotaskCheckpoint();
+            }
         }
 
 #if JSB_WITH_DEBUGGER

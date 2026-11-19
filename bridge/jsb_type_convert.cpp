@@ -395,7 +395,8 @@ namespace jsb
                     jsb_check(class_id && class_info->type == NativeClassType::GodotPrimitive);
                     r_jval = class_info->clazz.NewInstance(isolate, context);
                     const v8::Local<v8::Object> instance = r_jval.As<v8::Object>();
-                    jsb_check(TypeConvert::is_variant(instance));
+                    // 还没绑定，只能查槽位数；标记要下一行 bind_valuetype 才写进去
+                    jsb_check(TypeConvert::has_variant_layout(instance));
                     env->bind_valuetype(env->alloc_variant(p_cvar), instance);
                     return true;
                 }
@@ -453,7 +454,8 @@ namespace jsb
             // class_info ptr will be invalid after escape()
             // to avoid possible side effects during `NewInstance`
             r_jval = class_info.escape()->clazz.NewInstance(isolate, context);
-            jsb_check(TypeConvert::is_object(r_jval));
+            // 同上：这个实例还没绑定 Godot 对象，先只查槽位数
+            jsb_check(TypeConvert::has_object_layout(r_jval));
 
             // the lifecycle will be managed by javascript runtime, DO NOT DELETE it externally
             environment->bind_godot_object(class_id, p_godot_obj, r_jval.As<v8::Object>());
@@ -532,21 +534,23 @@ namespace jsb
                 }
             }
 
-            switch (self->InternalFieldCount())
+            // 先认标记再取数据，不对标记就当作普通 JS 对象处理，不去碰里面的槽
+            if (is_variant(self))
             {
-            case IF_VariantFieldCount: { r_cvar = *(Variant*) self->GetAlignedPointerFromInternalField(IF_Pointer, v8::kEmbedderDataTypeTagDefault); return true; }
-            case IF_ObjectFieldCount:
-                {
-                    if ((NativeClassType::Type)(uintptr_t) self->GetAlignedPointerFromInternalField(IF_ClassType, v8::kEmbedderDataTypeTagDefault) != NativeClassType::GodotObject)
-                    {
-                        return false;
-                    }
-                    void* pointer = self->GetAlignedPointerFromInternalField(IF_Pointer, v8::kEmbedderDataTypeTagDefault);
-                    r_cvar = Environment::wrap(isolate)->verify_object(pointer) ? (Object*) pointer : nullptr;
-                    return true;
-                }
-            default: return false;
+                r_cvar = *(Variant*) self->GetAlignedPointerFromInternalField(IF_Pointer, v8::kEmbedderDataTypeTagDefault);
+                return true;
             }
+            if (is_object(self))
+            {
+                if ((NativeClassType::Type) get_embedder_tag(self) != NativeClassType::GodotObject)
+                {
+                    return false;
+                }
+                void* pointer = self->GetAlignedPointerFromInternalField(IF_Pointer, v8::kEmbedderDataTypeTagDefault);
+                r_cvar = Environment::wrap(isolate)->verify_object(pointer) ? (Object*) pointer : nullptr;
+                return true;
+            }
+            return false;
         }
 #if JSB_WITH_BIGINT
         if (p_jval->IsBigInt())

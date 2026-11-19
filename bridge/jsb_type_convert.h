@@ -43,23 +43,42 @@ namespace jsb
          */
         static bool can_convert_strict(v8::Isolate* isolate, const v8::Local<v8::Context>& context, const v8::Local<v8::Value>& p_val, Variant::Type p_type);
 
+        // 包装对象存在 IF_ClassType 里的标记（不是包装对象时读出来是空或者别的值）
+        jsb_force_inline static uintptr_t get_embedder_tag(const v8::Local<v8::Object>& p_obj)
+        {
+            return (uintptr_t) p_obj->GetAlignedPointerFromInternalField(IF_ClassType, v8::kEmbedderDataTypeTagDefault);
+        }
+
+        // 只看“内部槽的数量对不对”，不管里面写了什么：给刚建出来、还没绑定对象的实例用
+        jsb_force_inline static bool has_variant_layout(const v8::Local<v8::Object>& p_obj)
+        {
+            return p_obj->InternalFieldCount() == IF_VariantFieldCount;
+        }
+
+        jsb_force_inline static bool has_object_layout(const v8::Local<v8::Object>& p_obj)
+        {
+            return p_obj->InternalFieldCount() == IF_ObjectFieldCount;
+        }
+
         // variant fast check (without checking NativeClassInfo)
         jsb_force_inline static bool is_variant(const v8::Local<v8::Object>& p_obj)
         {
-            return p_obj->InternalFieldCount() == IF_VariantFieldCount;
+            return p_obj->InternalFieldCount() == IF_VariantFieldCount
+                && get_embedder_tag(p_obj) == (uintptr_t) IF_VariantClassTag
+                && p_obj->GetAlignedPointerFromInternalField(IF_Pointer, v8::kEmbedderDataTypeTagDefault) != nullptr;
         }
 
         // object fast check (without checking NativeClassInfo)
         jsb_force_inline static bool is_object(const v8::Local<v8::Object>& p_obj)
         {
-            return p_obj->InternalFieldCount() == IF_ObjectFieldCount;
+            return p_obj->InternalFieldCount() == IF_ObjectFieldCount && get_embedder_tag(p_obj) != (uintptr_t) IF_VariantClassTag;
         }
 
         // object fast check (without checking NativeClassInfo)
         jsb_force_inline static bool is_object(const v8::Local<v8::Object>& p_obj, NativeClassType::Type p_type)
         {
             if (!is_object(p_obj)) return false;
-            return (NativeClassType::Type)(uintptr_t) p_obj->GetAlignedPointerFromInternalField(IF_ClassType, v8::kEmbedderDataTypeTagDefault) == p_type;
+            return (NativeClassType::Type) get_embedder_tag(p_obj) == p_type;
         }
 
     };

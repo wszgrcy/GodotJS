@@ -485,24 +485,46 @@ namespace jsb
 
     v8::MaybeLocal<v8::Promise> NativeESMModuleResolver::host_import_module_dynamically(
         v8::Local<v8::Context> p_context,
+        v8::Local<v8::Data> p_host_defined_options,
+        v8::Local<v8::Value> p_resource_name,
+        v8::Local<v8::String> p_specifier,
+        v8::Local<v8::FixedArray> p_import_attributes)
+    {
+        return host_import_module_with_phase_dynamically(p_context, p_host_defined_options,
+            p_resource_name, p_specifier, v8::ModuleImportPhase::kEvaluation, p_import_attributes);
+    }
+
+    v8::MaybeLocal<v8::Promise> NativeESMModuleResolver::host_import_module_with_phase_dynamically(
+        v8::Local<v8::Context> p_context,
         v8::Local<v8::Data> /*p_host_defined_options*/,
         v8::Local<v8::Value> p_resource_name,
         v8::Local<v8::String> p_specifier,
+        v8::ModuleImportPhase p_phase,
         v8::Local<v8::FixedArray> /*p_import_attributes*/)
     {
         // V8 15 起 Context 不再提供 GetIsolate()，官方给的替代就是 Isolate::GetCurrent()
         v8::Isolate* isolate = v8::Isolate::GetCurrent();
-        Environment* env = Environment::wrap(p_context);
-        const String specifier = impl::Helper::to_string(isolate, p_specifier);
-
-        // 发起方的 ScriptOrigin 里存的就是它的资源路径，相对路径按它算
-        const String parent_id = p_resource_name->IsString() ? impl::Helper::to_string(isolate, p_resource_name) : String();
 
         v8::Local<v8::Promise::Resolver> resolver;
         if (!v8::Promise::Resolver::New(p_context).ToLocal(&resolver))
         {
             return v8::MaybeLocal<v8::Promise>();
         }
+
+        if (p_phase != v8::ModuleImportPhase::kEvaluation)
+        {
+            // 带阶段的 import（`import("x", { with: { phase: "source" } })`）：只能交回“已经求值的模块”，源阶段的本层没有对应东西
+            resolver->Reject(p_context,
+                    impl::Helper::new_string(isolate, "GodotJS 的 import 只支持普通求值，不支持 source 阶段"))
+                .ToChecked();
+            return resolver->GetPromise();
+        }
+
+        Environment* env = Environment::wrap(p_context);
+        const String specifier = impl::Helper::to_string(isolate, p_specifier);
+
+        // 发起方的 ScriptOrigin 里存的就是它的资源路径，相对路径按它算
+        const String parent_id = p_resource_name->IsString() ? impl::Helper::to_string(isolate, p_resource_name) : String();
 
         v8::Local<v8::Value> result;
         bool failed = false;
@@ -570,6 +592,9 @@ namespace jsb
     {
         v8::Isolate* isolate = p_env->get_isolate();
         isolate->SetHostImportModuleDynamicallyCallback(&host_import_module_dynamically);
+        // node 会连这个带阶段的版本一起装上，而 V8 两个都装了的时候只走这一个（连普通 `import()` 也算）。
+        // 只登记上面那个的话，`import()` 会被 node 抢走，报“没提供动态 import 回调”。
+        isolate->SetHostImportModuleWithPhaseDynamicallyCallback(&host_import_module_with_phase_dynamically);
         isolate->SetHostInitializeImportMetaObjectCallback(&initialize_import_meta);
     }
 }

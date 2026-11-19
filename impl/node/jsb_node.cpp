@@ -354,6 +354,10 @@ namespace jsb
             // 再把 node 线程池做完的后台任务取回来。少任何一步都会有东西不兑现。
             uv_run(state->loop, UV_RUN_NOWAIT);
             platform()->DrainTasks(isolate);
+
+            // Node 把微任务改成了“只有显式喊一声才跑”，await 之后的那半段就排在微任务队列里。
+            // 所以每帧必须自己清一次队列，否则 await 永远接不上。
+            isolate->PerformMicrotaskCheckpoint();
         }
 
         v8::Local<v8::Function> Node::get_require(NodeState* state, v8::Isolate* isolate)

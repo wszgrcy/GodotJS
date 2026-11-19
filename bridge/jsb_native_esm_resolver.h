@@ -44,6 +44,18 @@ namespace jsb
             v8::Local<v8::String> p_specifier,
             v8::Local<v8::FixedArray> p_import_attributes);
 
+        /**
+         * 带阶段的 `import()` 回调。V8 在两个都登记了的情况下只走这一个（普通 `import()` 算求值阶段），
+         * node 启动时把它的版本装上了，所以我们也必须登记，否则 `import()` 轮不到我们。
+         */
+        static v8::MaybeLocal<v8::Promise> host_import_module_with_phase_dynamically(
+            v8::Local<v8::Context> p_context,
+            v8::Local<v8::Data> p_host_defined_options,
+            v8::Local<v8::Value> p_resource_name,
+            v8::Local<v8::String> p_specifier,
+            v8::ModuleImportPhase p_phase,
+            v8::Local<v8::FixedArray> p_import_attributes);
+
         /** 第一次读 `import.meta` 时由 V8 回调，这里填 `url` */
         static void initialize_import_meta(
             v8::Local<v8::Context> p_context,

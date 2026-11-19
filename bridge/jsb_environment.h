@@ -490,6 +490,7 @@ namespace jsb
         jsb_force_inline void bind_valuetype(Variant* p_pointer, const v8::Local<v8::Object>& p_object)
         {
             p_object->SetAlignedPointerInInternalField(IF_Pointer, p_pointer, v8::kEmbedderDataTypeTagDefault);
+            p_object->SetAlignedPointerInInternalField(IF_ClassType, (void*) (uintptr_t) IF_VariantClassTag, v8::kEmbedderDataTypeTagDefault);
             impl::Helper::SetDeleter(isolate_, p_pointer, p_object, _valuetype_deleter, this);
         }
 
