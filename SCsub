@@ -69,15 +69,21 @@ deps_local_dir = _find_local_deps_dir()
 # it'll fail if the path contains '.' or any other characters invalid as variable name
 # detect and rename them for better compatibility
 
+# 目录名规则必须和依赖包里发布出来的名字一模一样：平台 + 分隔符 + 架构 + 分隔符 + release。
+# 分隔符统一用下划线（依赖包里的目录就是 macos_x86_64_release 这种写法）。
+# 名字对不上不会让构建失败，只会让 JSB_WITH_LWS 静默变成 0：引擎照编，调试桥没了。
 lws_prebuilt_libs = LibraryDescriptor("lws", \
 [
     LibraryDetails("windows", "x86_64", "websockets_static.lib",  "_"),
     LibraryDetails("windows", "arm64",  "websockets_static.lib",  "_"),
     LibraryDetails("linux",   "x86_64", "libwebsockets.a", "_"),
     LibraryDetails("linux",   "arm64",  "libwebsockets.a", "_"),
-    LibraryDetails("macos",   "x86_64", "libwebsockets.a", "."),
+    LibraryDetails("macos",   "x86_64", "libwebsockets.a", "_"),
     LibraryDetails("macos",   "arm64",  "libwebsockets.a", "_"),
-    LibraryDetails("ios",     "arm64",  "libwebsockets.a", "."),
+    LibraryDetails("ios",     "arm64",  "libwebsockets.a", "_"),
+    # iOS 模拟器：Godot 用 arch=x86_64 加 simulator=yes 出模拟器包，SDK 与设备版不同，
+    # 所以是单独一份库。
+    LibraryDetails("ios",     "x86_64", "libwebsockets.a", "_"),
     LibraryDetails("android", "x86_64", "libwebsockets.a", "_"),
     LibraryDetails("android", "arm32",  "libwebsockets.a", "_"),
     LibraryDetails("android", "arm64",  "libwebsockets.a", "_"),
