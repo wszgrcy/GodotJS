@@ -140,12 +140,8 @@
 #define JSB_MASTER_INITIAL_SCRIPT_SLOTS 1024
 #define JSB_MASTER_INITIAL_CLASS_EXTRA_SLOTS 0
 
-#define JSB_WORKER_INITIAL_OBJECT_SLOTS (1024 * 8)
-#define JSB_WORKER_INITIAL_SCRIPT_SLOTS 1024
-#define JSB_WORKER_INITIAL_CLASS_SLOTS 512
-
-// always exclude the worker scripts (end with `.worker.js/ts`) from ResourceLoader.
-// they should only be loaded by JSWorker.
+// 以 `.worker.js/ts` 结尾的脚本不进 ResourceLoader：它们交给 node 的 worker_threads 自己读，
+// 引擎这边不会把这类文件当成场景脚本来加载。
 #define JSB_EXCLUDE_WORKER_RES_SCRIPTS 1
 
 // always exclude the test scripts (end with `.test.js/ts`) from ResourceLoader.

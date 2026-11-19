@@ -53,16 +53,12 @@ JSBROWSER_API void jsbi_init(
     jsb::impl::FunctionPointer call_function,
     jsb::impl::FunctionPointer call_accessor,
     jsb::impl::FunctionPointer generate_internal_data,
-    jsb::impl::FunctionPointer on_worker_message,
-    jsb::impl::FunctionPointer on_worker_message_from_pthread,
-    jsb::impl::FunctionPointer worker_get_or_add_native_transfer,
     bool debug_build,
     bool bridge_logging);
 
 // engine
 JSBROWSER_API jsb::impl::JSRuntime jsbi_NewEngine(void* opaque);
 JSBROWSER_API void jsbi_FreeEngine(jsb::impl::JSRuntime engine_id);
-JSBROWSER_API void jsbi_FlushPendingWorkerMessages();
 JSBROWSER_API void jsbi_log(const char* ptr);
 JSBROWSER_API void jsbi_error(const char* ptr);
 JSBROWSER_API void jsbi_free(void* ptr);
@@ -182,8 +178,5 @@ JSBROWSER_API jsb::impl::ResultValue jsbi_MapSetEntry(jsb::impl::JSRuntime engin
 JSBROWSER_API jsb::impl::StackPosition jsbi_NewSet(jsb::impl::JSRuntime engine_id);
 JSBROWSER_API jsb::impl::StackPosition jsbi_SetAsArray(jsb::impl::JSRuntime engine_id, jsb::impl::StackPosition stack_pos);
 JSBROWSER_API jsb::impl::ResultValue jsbi_SetAdd(jsb::impl::JSRuntime engine_id, jsb::impl::StackPosition set_sp, jsb::impl::StackPosition value_sp);
-
-JSBROWSER_API int jsbi_PostMessage(uintptr_t pthread_id, jsb::impl::JSRuntime engine_id, jsb::impl::StackPosition data_sp, uint32_t native_message_id, jsb::impl::StackPosition transfer_sp);
-JSBROWSER_API bool jsbi_RegisterWorkerOwner(uintptr_t pthread_id, jsb::impl::JSRuntime engine_id, jsb::impl::StackPosition worker_owner_sp);
 
 #endif

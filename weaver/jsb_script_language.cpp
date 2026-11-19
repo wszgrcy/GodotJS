@@ -5,7 +5,6 @@
 #include "jsb_monitor.h"
 #include "../jsb_project_preset.h"
 #include "../internal/jsb_internal.h"
-#include "../bridge/jsb_worker.h"
 
 #include "jsb_script.h"
 
@@ -117,9 +116,6 @@ void GodotJSScriptLanguage::finish()
     once_inited_ = false;
     environment_->dispose();
     environment_.reset();
-#if !JSB_WITH_WEB
-    jsb::Worker::finish();
-#endif
     {
         std::vector<ShadowEnvironment> shadow_environments;
         {
@@ -466,16 +462,6 @@ void GodotJSScriptLanguage::scan_external_changes()
         }
     }
 #endif
-}
-
-void GodotJSScriptLanguage::thread_enter()
-{
-    jsb::Worker::on_thread_enter();
-}
-
-void GodotJSScriptLanguage::thread_exit()
-{
-    jsb::Worker::on_thread_exit();
 }
 
 void GodotJSScriptLanguage::profiling_start()

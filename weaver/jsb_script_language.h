@@ -156,8 +156,6 @@ public:
     virtual void finish() override;
     virtual void frame() override;
 
-    virtual void thread_enter() override;
-    virtual void thread_exit() override;
 
     virtual bool is_control_flow_keyword(ConstStringRefCompat p_keyword) const override;
     virtual Vector<ScriptTemplate> get_built_in_templates(ConstStringNameRefCompat p_object) override;

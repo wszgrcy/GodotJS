@@ -4,7 +4,6 @@
 #include <future>
 #include "jsb_bridge_pch.h"
 #include "jsb_module.h"
-#include "jsb_message.h"
 #include "jsb_object_db.h"
 #include "jsb_debugger.h"
 #include "jsb_class_info.h"
@@ -84,8 +83,6 @@ namespace jsb
                 TYPE_REF,
                 TYPE_DEREF,
 
-                TYPE_TRANSFER_,
-
                 // request a full gc from other threads
                 TYPE_GC_REQUEST,
             };
@@ -109,7 +106,6 @@ namespace jsb
             EF_MicrotaskCheckpoint = 1 << 0,
             EF_PreDispose = 1 << 1,
             EF_PostDispose = 1 << 2,
-            EF_Worker = 1 << 3,
             EF_Shadow = 1 << 4,
         };
 
@@ -131,16 +127,12 @@ namespace jsb
         v8::Global<v8::Context> context_;
 
 #if JSB_WITH_NODE
-        // Node 这边给这个环境记的账。主环境有完整的 node 环境；Worker/Shadow 没有，
-        // 但它们的 isolate 也得登记在 Node 的 platform 上，所以也一样有这份。
+        // Node 这边给这个环境记的账。主环境有完整的 node 环境；Shadow 没有，
+        // 但它的 isolate 也得登记在 Node 的 platform 上，所以也一样有这份。
         impl::NodeState* node_ = nullptr;
 #endif
 
         ArrayBufferAllocator allocator_;
-
-#if !JSB_WITH_WEB
-        internal::DoubleBuffered<Message> inbox_;
-#endif
 
 #if JSB_THREADING
         internal::DoubleBuffered<AsyncCall> async_calls_;
@@ -240,9 +232,6 @@ namespace jsb
         enum class Type : uint8_t
         {
             Default,
-
-            // [reserved] for future use
-            Worker,
 
             // [reserved] for future use
             Shadow,
@@ -360,19 +349,6 @@ namespace jsb
          * This method will not throw any JS exception.
          */
         Variant call_script_method(ScriptClassID p_script_class_id, NativeObjectID p_object_id, const StringName& p_method, const Variant** p_argv, int p_argc, Callable::CallError& r_error);
-
-        void prepare_transfer_out(NativeObjectID p_worker_handle_id, int transfer_index, const Variant& p_variant, TransferData& r_transfer_data);
-        void finalize_transfer_out(const TransferData& p_data);
-        void transfer_in_bind(const v8::Local<v8::Context>& p_context, const TransferData& p_data);
-        void transfer_in_apply_state(const TransferData& p_data);
-
-        // [EXPERIMENTAL] transfer object between environments.
-        // call this method of the source environment in the source environment thread.
-        // if the transferred object is RefCounted, the reference count will be increased by 1 during the operation.
-        // NOTE: !!! IT MAY CRASH THE ENGINE TO TRANSFER A DEEPLY NESTED OBJECT (such as a godot Array of Objects) !!!
-        //       !!! Ensure all transferred objects are ONLY exist in the source environment !!!
-        // [pseudo] transfer_to_host(worker, master, worker_handle, scene->instantiate());
-        static void transfer_to_host(Environment* p_from, Environment* p_to, NativeObjectID p_worker_handle_id, const Variant& p_variant);
 
         bool get_script_property_value(NativeObjectID p_object_id, const ScriptPropertyInfo& p_info, Variant& r_val);
         bool set_script_property_value(NativeObjectID p_object_id, const ScriptPropertyInfo& p_info, const Variant& p_val);
@@ -553,15 +529,6 @@ namespace jsb
         /// 已经流逝、但还没喂进定时器轮的时间（毫秒）。武装定时器时用它补首次延时。
         uint64_t timer_clock_pending_msec() const;
 
-#if !JSB_WITH_WEB
-        // [thread safe] it's OK to call this method before the env is initialized.
-        void post_message(Message&& p_message)
-        {
-            JSB_LOG(VeryVerbose, "inbox message %d: %d", p_message.get_id(), p_message.get_buffer().size());
-            inbox_.add(std::move(p_message));
-        }
-#endif
-
         class IModuleLoader* find_module_loader(const StringName& p_module_id) const
         {
             const HashMap<StringName, class IModuleLoader*>::ConstIterator it = module_loaders_.find(p_module_id);
@@ -698,11 +665,6 @@ namespace jsb
          */
         bool add_async_call(AsyncCall::Type p_type, void* p_binding);
 
-        void _on_worker_transfer(const v8::Local<v8::Context>& p_context, const struct TransferData* p_data);
-#if !JSB_WITH_WEB
-        void _on_worker_message(const v8::Local<v8::Context>& p_context, const Message& p_message);
-#endif
-
         void _rebind(v8::Isolate* isolate, const v8::Local<v8::Context> context, Object* p_this, ScriptClassID p_class_id);
 
         void _execute_class_post_bind(const StringName& p_class_name, const v8::Local<v8::Function>& p_class);
@@ -792,165 +754,6 @@ namespace jsb
 
         void free_object(void* p_pointer, FinalizationType p_finalize);
     };
-
-#if !JSB_WITH_WEB
-    namespace Serialization
-    {
-        enum class SerializationTag : uint8_t
-        {
-            kGodotVariantTransfer = 'V',
-        };
-
-        class VariantSerializerDelegate : public v8::ValueSerializer::Delegate
-        {
-        private:
-            Environment* from_env_;
-            internal::ReferentialVariantMap<TransferData>& transfers;
-
-            v8::ValueSerializer* serializer_ = nullptr;
-
-            internal::ReferentialVariantMap<Variant> clone_map;
-
-        public:
-            VariantSerializerDelegate(
-                    Environment* p_from_env,
-                    internal::ReferentialVariantMap<TransferData>& p_transfers) :
-                    from_env_(p_from_env),
-                    transfers(p_transfers)
-            {
-                clone_map.reserve(transfers.size());
-
-                for (auto& pair : transfers)
-                {
-                    clone_map.insert(pair.key, pair.value.variant);
-                }
-            }
-
-            void SetSerializer(v8::ValueSerializer* serializer)
-            {
-                serializer_ = serializer;
-            }
-
-            void ThrowDataCloneError(v8::Local<v8::String> p_message) override
-            {
-                from_env_->get_isolate()->ThrowException(v8::Exception::Error(p_message));
-            }
-
-            v8::Maybe<bool> WriteHostObject(v8::Isolate* p_isolate, v8::Local<v8::Object> p_object) override
-            {
-                v8::Isolate* isolate = from_env_->get_isolate();
-                v8::Local<v8::Context> context = from_env_->get_context();
-
-                jsb_checkf(p_isolate == isolate, "GodotObjectTransferDelegate called from the wrong isolate");
-
-                Variant variant;
-                if (!TypeConvert::js_to_gd_var(p_isolate, context, p_object.As<v8::Value>(), variant))
-                {
-                    // Not a Godot binding host object; let runtime serializer handle it normally.
-                    return v8::Just(false);
-                }
-
-                const TransferData* transfer_data = transfers.getptr(variant);
-
-                if (!transfer_data)
-                {
-                    bool cloned;
-                    TransferData cloned_transfer_data;
-                    cloned_transfer_data.transfer_index = transfers.size();
-                    cloned_transfer_data.variant = internal::VariantUtil::structured_clone(variant, clone_map, cloned);
-
-                    if (!cloned)
-                    {
-                        ThrowDataCloneError(impl::Helper::new_string_ascii(p_isolate, "A Godot Object was passed that was not in the transfer list."));
-                        return v8::Nothing<bool>();
-                    }
-
-                    transfers.insert(variant, cloned_transfer_data);
-
-                    transfer_data = transfers.getptr(variant);
-                    jsb_check(transfer_data);
-                }
-
-                const uint8_t tag = (uint8_t) SerializationTag::kGodotVariantTransfer;
-                serializer_->WriteRawBytes(&tag, sizeof(tag));
-                serializer_->WriteUint32(transfer_data->transfer_index);
-
-                return v8::Just(true);
-            }
-
-            v8::Maybe<uint32_t> GetSharedArrayBufferId(v8::Isolate* p_isolate, v8::Local<v8::SharedArrayBuffer> p_shared_array_buffer) override { return v8::Nothing<uint32_t>(); }
-            v8::Maybe<uint32_t> GetWasmModuleTransferId(v8::Isolate* p_isolate, v8::Local<v8::WasmModuleObject> p_module) override { return v8::Nothing<uint32_t>(); }
-        };
-
-        class VariantDeserializerDelegate : public v8::ValueDeserializer::Delegate
-        {
-        private:
-            Environment* to_env_;
-            const std::vector<TransferData>& transferred_;
-
-            v8::ValueDeserializer* deserializer_ = nullptr;
-
-        public:
-            VariantDeserializerDelegate(
-                    Environment* p_to_env,
-                    const std::vector<TransferData>& p_transferred) :
-                    to_env_(p_to_env),
-                    transferred_(p_transferred) {}
-
-            void SetSerializer(v8::ValueDeserializer* deserializer)
-            {
-                this->deserializer_ = deserializer;
-            }
-
-            v8::MaybeLocal<v8::Object> ReadHostObject(v8::Isolate* p_isolate) override
-            {
-                const uint8_t* bytes = nullptr;
-
-                if (!deserializer_->ReadRawBytes(sizeof(uint8_t), reinterpret_cast<const void**>(&bytes)))
-                {
-                    JSB_LOG(Error, "delegate ReadHostObject failed to read tag byte");
-                    return v8::MaybeLocal<v8::Object>();
-                }
-
-                if (bytes[0] != (uint8_t)SerializationTag::kGodotVariantTransfer)
-                {
-                    JSB_LOG(Error, "delegate ReadHostObject unexpected tag: %d", bytes[0]);
-                    return v8::MaybeLocal<v8::Object>();
-                }
-
-                uint32_t transfer_id = 0;
-                if (!deserializer_->ReadUint32(&transfer_id))
-                {
-                    JSB_LOG(Error, "delegate ReadHostObject failed to read transfer id");
-                    return v8::MaybeLocal<v8::Object>();
-                }
-
-                if (transfer_id >= (uint32_t)transferred_.size())
-                {
-                    JSB_LOG(Error, "delegate ReadHostObject transfer id out of range: %d >= %d", transfer_id, transferred_.size());
-                    return v8::MaybeLocal<v8::Object>();
-                }
-
-                v8::Local<v8::Value> js_value;
-                const Variant& variant = transferred_[transfer_id].variant;
-
-                if (!TypeConvert::gd_var_to_js(to_env_->get_isolate(), to_env_->get_context(), variant, js_value))
-                {
-                    JSB_LOG(Error, "delegate ReadHostObject failed gd_var_to_js for variant=%s transfer=%d", Variant::get_type_name(variant.get_type()), transfer_id);
-                    return v8::MaybeLocal<v8::Object>();
-                }
-
-                if (js_value.IsEmpty() || !js_value->IsObject())
-                {
-                    JSB_LOG(Error, "delegate ReadHostObject produced non-object for variant=%s transfer=%d", Variant::get_type_name(variant.get_type()), transfer_id);
-                    return v8::MaybeLocal<v8::Object>();
-                }
-
-                return js_value.As<v8::Object>();
-            }
-        };
-    }
-#endif
 
 }
 

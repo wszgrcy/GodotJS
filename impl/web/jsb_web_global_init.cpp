@@ -1,7 +1,6 @@
 #include "jsb_web_global_init.h"
 #include "../../internal/jsb_logger.h"
 #include "../../internal/jsb_variant_util.h"
-#include "../../bridge/jsb_worker.h"
 #include "../../bridge/jsb_environment.h"
 #include "../../bridge/jsb_type_convert.h"
 
@@ -83,71 +82,6 @@ JSNATIVE_API EMSCRIPTEN_KEEPALIVE void* jsni_generate_internal_data(v8::Isolate*
     return (void*)(uintptr_t) *index;
 }
 
-JSNATIVE_API EMSCRIPTEN_KEEPALIVE void jsni_on_worker_message(jsb::impl::StackPosition data_sp, uint32_t transfer_id)
-{
-    jsb::Worker::on_web_message(data_sp, transfer_id);
-}
-
-JSNATIVE_API EMSCRIPTEN_KEEPALIVE void jsni_on_worker_message_from_pthread(uintptr_t sender_pthread_id, jsb::impl::StackPosition data_sp, uint32_t transfer_id)
-{
-    jsb::Worker::on_web_message_from_pthread(sender_pthread_id, data_sp, transfer_id);
-}
-
-JSNATIVE_API EMSCRIPTEN_KEEPALIVE int32_t jsni_worker_get_or_add_native_transfer(uintptr_t pthread_id, uintptr_t engine_token, uint32_t transfer_id, jsb::impl::StackPosition value_sp)
-{
-    if (!engine_token)
-    {
-        return static_cast<int32_t>(jsb::Worker::WebNativeTransferError::EnvMissing);
-    }
-
-    const std::shared_ptr<jsb::Environment> env = jsb::Environment::_access(reinterpret_cast<void*>(engine_token));
-
-    if (!env)
-    {
-        return static_cast<int32_t>(jsb::Worker::WebNativeTransferError::EnvMissing);
-    }
-
-    v8::Isolate* isolate = env->get_isolate();
-
-    if (!isolate)
-    {
-        return static_cast<int32_t>(jsb::Worker::WebNativeTransferError::IsolateMissing);
-    }
-
-    v8::HandleScope handle_scope(isolate);
-    const v8::Local<v8::Context> context = isolate->GetCurrentContext();
-    const v8::Local<v8::Value> value = v8::Local<v8::Value>(v8::Data(isolate, value_sp));
-
-    if (!value->IsObject())
-    {
-        return static_cast<int32_t>(jsb::Worker::WebNativeTransferError::NonObjectValue);
-    }
-
-    Variant variant;
-    if (!jsb::TypeConvert::js_to_gd_var(isolate, context, value.As<v8::Object>(), variant))
-    {
-        JSB_WEB_LOG(Error, "worker native transfer conversion failed for value: %s", jsb::impl::Helper::to_string(isolate, value));
-        return static_cast<int32_t>(jsb::Worker::WebNativeTransferError::VariantConversionFailed);
-    }
-
-    uint32_t transfer_index = 0;
-    jsb::Worker::WebNativeTransferError error = jsb::Worker::WebNativeTransferError::None;
-    if (!jsb::Worker::web_get_or_add_transfer(pthread_id, transfer_id, variant, transfer_index, error))
-    {
-        const jsb::Worker::WebNativeTransferError stable_error =
-            error == jsb::Worker::WebNativeTransferError::None
-                ? jsb::Worker::WebNativeTransferError::TransferAppendFailed
-                : error;
-        return static_cast<int32_t>(stable_error);
-    }
-
-    return static_cast<int32_t>(transfer_index);
-}
-
-// NOTE: jsni_bind_object, jsni_get_binding_type, jsni_clone_variant, jsni_restore_variant
-// were removed with the old JS-side walker. Web worker transfer handling now uses
-// JS-side extraction (`extract_message_variants`) plus native transfer queues.
-
 static void _custom_print_verbose(const String& p_str)
 {
     const CharString str8 = p_str.utf8();
@@ -200,9 +134,6 @@ namespace jsb::impl
                 JSNI_FUNC(call_function),
                 JSNI_FUNC(call_accessor),
                 JSNI_FUNC(generate_internal_data),
-                JSNI_FUNC(on_worker_message),
-                JSNI_FUNC(on_worker_message_from_pthread),
-                JSNI_FUNC(worker_get_or_add_native_transfer),
                 CoreBind::OS::get_singleton()->is_debug_build(),
                 internal::Settings::is_bridge_logging_enabled());
         }

@@ -45,10 +45,6 @@ namespace jsb
             // unnecessary but used to avoid class lookup.
             GodotObject = 36,
 
-            // type for JSWorker.
-            // unnecessary but used to avoid class lookup.
-            Worker = 38,
-
             // reserved for future use
             Custom = 64,
         };

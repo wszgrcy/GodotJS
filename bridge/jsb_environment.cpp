@@ -9,7 +9,6 @@
 #include "jsb_object_bindings.h"
 #include "jsb_type_convert.h"
 #include "jsb_class_register.h"
-#include "jsb_worker.h"
 #include "jsb_essentials.h"
 #include "jsb_amd_module_loader.h"
 #include "jsb_native_esm_resolver.h"
@@ -281,12 +280,11 @@ namespace jsb
         create_params.cpp_heap = cpp_heap_.get();
 #endif
 
-        if (p_params.type == Type::Worker) flags_ |= EF_Worker;
-        else if (p_params.type == Type::Shadow) flags_ |= EF_Shadow;
+        if (p_params.type == Type::Shadow) flags_ |= EF_Shadow;
 
 #if JSB_WITH_NODE
         // 主环境的 isolate 交给 node 建：它要按 node 的方式算堆大小、配 allocator、登记到 platform。
-        // Worker/Shadow 还是 GodotJS 自己建 isolate（GodotJS 的 Worker 和 node:worker_threads 是两套东西），
+        // Shadow 是 GodotJS 自己建 isolate（编辑器里给脚本做类型推导用），
         // 但同样要登记到 node 的 platform 上，不然 V8 编译这个 isolate 时找不到后台任务队列。
         if (p_params.type == Type::Default)
         {
@@ -295,7 +293,7 @@ namespace jsb
         }
         else
         {
-            node_ = impl::Node::attach(isolate_, create_params, p_params.type == Type::Worker);
+            node_ = impl::Node::attach(isolate_, create_params, false);
         }
 #else
         isolate_ = v8::Isolate::New(create_params);
@@ -429,7 +427,6 @@ namespace jsb
                     }
                 }
 
-                Worker::register_(context, global);
                 Essentials::register_(isolate_, context, global);
                 register_primitive_bindings(this);
             }
@@ -648,29 +645,6 @@ namespace jsb
         }
 #endif
 
-        // handle messages from workers
-#if JSB_WITH_WEB
-        jsbi_FlushPendingWorkerMessages();
-#else
-        {
-            std::vector<Message>& messages = inbox_.swap();
-            if (!messages.empty())
-            {
-                v8::Isolate::Scope isolate_scope(isolate_);
-                v8::HandleScope handle_scope(isolate_);
-                const v8::Local<v8::Context> context = context_.Get(isolate_);
-                v8::Context::Scope context_scope(context);
-
-                for (const Message& message : messages)
-                {
-                    v8::HandleScope message_handle_scope(isolate_);
-                    _on_worker_message(context, message);
-                }
-                messages.clear();
-            }
-        }
-#endif
-
         exec_async_calls();
 
         if (flags_ & EF_MicrotaskCheckpoint)
@@ -731,20 +705,6 @@ namespace jsb
         case AsyncCall::TYPE_REF:       reference_object(p_binding, true); break;
         case AsyncCall::TYPE_DEREF:     reference_object(p_binding, false); break;
         case AsyncCall::TYPE_GC_FREE:   free_object(p_binding, FinalizationType::Default); break;
-        case AsyncCall::TYPE_TRANSFER_:
-            {
-                //TODO need a better way to control lifetime of TransferData?
-                TransferData* transfer_data = (TransferData*) p_binding;
-                {
-                    v8::Isolate::Scope isolate_scope(isolate_);
-                    v8::HandleScope handle_scope(isolate_);
-                    const v8::Local<v8::Context> context = context_.Get(isolate_);
-                    const v8::Context::Scope context_scope(context);
-                    _on_worker_transfer(context, transfer_data);
-                }
-                memdelete(transfer_data);
-            }
-            break;
         case AsyncCall::TYPE_GC_REQUEST: _on_gc_request(); break;
         default: jsb_checkf(false, "unknown AsyncCall: %d", p_type); break;
         }
@@ -762,172 +722,6 @@ namespace jsb
         exec_async_call(p_type, p_binding);
         return true;
     }
-
-    void Environment::_on_worker_transfer(const v8::Local<v8::Context>& p_context, const TransferData* p_data)
-    {
-        jsb_check(p_data->source_worker_id);
-        if (!object_db_.has_object(p_data->source_worker_id))
-        {
-            JSB_LOG(Error, "invalid worker");
-            return;
-        }
-
-        //TODO 0. HOW TO HANDLE COMPLICATED SITUATIONS? SUCH AS NESTED OBJECTS?
-        jsb_nop();
-
-        {
-            ThreadSafeForNodesScope node_safe_scope;
-            transfer_in_bind(p_context, *p_data);
-            transfer_in_apply_state(*p_data);
-        }
-
-        // call 'ontransfer'
-        {
-            ObjectHandleConstPtr handle = object_db_.try_get_object(p_data->source_worker_id);
-            if (jsb_unlikely(!handle || handle->ref_.IsEmpty()))
-            {
-                // The JS object of this worker is already collected by v8 while its entry is
-                // still registered in the object db (removed on the later gc pass), so there
-                // is no receiver for `ontransfer`. Dropping it is the defined behavior.
-                handle = nullptr;
-                JSB_LOG(Debug, "the JS object of worker %d is already collected, the transfer is dropped", p_data->source_worker_id);
-                return;
-            }
-            const v8::Local<v8::Object> worker = handle->ref_.Get(isolate_).As<v8::Object>();
-            handle = nullptr;
-
-            v8::Local<v8::Value> transferred_obj;
-            if (!TypeConvert::gd_var_to_js(isolate_, p_context, p_data->variant, transferred_obj) || transferred_obj.IsEmpty())
-            {
-                JSB_LOG(Error, "failed to convert object to JS");
-                return;
-            }
-
-            v8::Local<v8::Value> callback;
-            if (!worker->Get(p_context, jsb_name(this, ontransfer)).ToLocal(&callback) || !callback->IsFunction())
-            {
-                JSB_LOG(Error, "ontransfer is not a function");
-                return;
-            }
-
-            const impl::TryCatch try_catch(isolate_);
-            const v8::Local<v8::Function> call = callback.As<v8::Function>();
-            const v8::MaybeLocal<v8::Value> rval = call->Call(p_context, v8::Undefined(isolate_), 1, &transferred_obj);
-            jsb_unused(rval);
-            if (try_catch.has_caught())
-            {
-                JSB_LOG(Error, "%s", BridgeHelper::get_exception(try_catch));
-            }
-        }
-    }
-
-#if !JSB_WITH_WEB
-    void invoke_worker_callback_from_message(Environment* p_env, const v8::Local<v8::Context>& p_context, const v8::Local<v8::Function>& p_callback, const Message* p_message)
-    {
-        v8::Isolate *isolate = p_env->get_isolate();
-
-        v8::Local<v8::Value> value;
-        if (p_message)
-        {
-            const std::vector<TransferData>& transfers = p_message->get_transfers();
-            ThreadSafeForNodesScope node_safe_scope;
-
-            for (const auto& transfer : transfers)
-            {
-                v8::HandleScope transfer_bind_scope(isolate);
-                p_env->transfer_in_bind(p_context, transfer);
-            }
-
-            for (const auto& transfer : transfers)
-            {
-                v8::HandleScope transfer_state_scope(isolate);
-                p_env->transfer_in_apply_state(transfer);
-            }
-
-            Serialization::VariantDeserializerDelegate delegate(p_env, transfers);
-            v8::ValueDeserializer deserializer(isolate, p_message->get_buffer().ptr(), p_message->get_buffer().size(), &delegate);
-            delegate.SetSerializer(&deserializer);
-
-            bool ok;
-            if (!deserializer.ReadHeader(p_context).To(&ok) || !ok)
-            {
-                JSB_LOG(Error, "failed to parse message header");
-                return;
-            }
-
-            if (!deserializer.ReadValue(p_context).ToLocal(&value))
-            {
-                JSB_LOG(Error, "failed to parse message value");
-                return;
-            }
-        }
-
-        const impl::TryCatch try_catch(isolate);
-        const v8::MaybeLocal<v8::Value> rval = p_message
-            ? p_callback->Call(p_context, v8::Undefined(isolate), 1, &value)
-            : p_callback->Call(p_context, v8::Undefined(isolate), 0, nullptr);
-        jsb_unused(rval);
-        if (try_catch.has_caught())
-        {
-            JSB_LOG(Error, "%s", BridgeHelper::get_exception(try_catch));
-        }
-    }
-
-    void Environment::_on_worker_message(const v8::Local<v8::Context>& p_context, const Message& p_message)
-    {
-        jsb_check(p_message.get_id());
-        ObjectHandleConstPtr handle = object_db_.try_get_object(p_message.get_id());
-        if (!handle)
-        {
-            JSB_LOG(Error, "invalid worker");
-            return;
-        }
-        if (jsb_unlikely(handle->ref_.IsEmpty()))
-        {
-            // Same as above: the entry is still registered but v8 already collected the JS
-            // object, so this message has no receiver and is dropped instead of being fatal.
-            handle = nullptr;
-            JSB_LOG(Debug, "the JS object of worker %d is already collected, the message is dropped", p_message.get_id());
-            return;
-        }
-        const v8::Local<v8::Object> obj = handle->ref_.Get(isolate_).As<v8::Object>();
-        handle = nullptr;
-
-        v8::Local<v8::Value> callback;
-        switch (p_message.get_type())
-        {
-        case Message::TYPE_MESSAGE:
-            if (!obj->Get(p_context, jsb_name(this, onmessage)).ToLocal(&callback) || !callback->IsFunction())
-            {
-                JSB_LOG(Error, "onmessage is not a function");
-                return;
-            }
-            invoke_worker_callback_from_message(this, p_context, callback.As<v8::Function>(), &p_message);
-            break;
-        case Message::TYPE_READY:
-        {
-            if (!obj->Get(p_context, jsb_name(this, onready)).ToLocal(&callback) || !callback->IsFunction())
-            {
-                JSB_LOG(Error, "onready is not a function");
-                return;
-            }
-            invoke_worker_callback_from_message(this, p_context, callback.As<v8::Function>(), nullptr);
-            break;
-        }
-        case Message::TYPE_ERROR:
-            if (!obj->Get(p_context, jsb_name(this, onerror)).ToLocal(&callback) || !callback->IsFunction())
-            {
-                JSB_LOG(Error, "onerror is not a function");
-                return;
-            }
-            invoke_worker_callback_from_message(this, p_context, callback.As<v8::Function>(), &p_message);
-            break;
-        default:
-            JSB_LOG(Error, "unknown message type %d", p_message.get_type());
-            return;
-        }
-    }
-#endif
 
     std::shared_ptr<Environment> Environment::_access(void* p_runtime)
     {
@@ -2295,168 +2089,6 @@ namespace jsb
         const TStrongRef<v8::Function>& js_func = function_bank_.get_value(p_func_id);
         jsb_check(js_func);
         return _call(isolate, context, js_func.object_.Get(isolate), v8::Undefined(isolate), p_args, p_argcount, r_error);
-    }
-
-    void Environment::prepare_transfer_out(NativeObjectID p_worker_handle_id, int transfer_index, const Variant& p_variant, TransferData& r_transfer_data)
-    {
-        r_transfer_data.source_worker_id = p_worker_handle_id;
-        r_transfer_data.transfer_index = transfer_index;
-        r_transfer_data.variant = p_variant;
-
-        if (p_variant.get_type() == Variant::OBJECT)
-        {
-            Object* obj = p_variant;
-            jsb_check(obj && object_db_.has_object(obj) && jsb::compat::ObjectDB::get_instance(p_variant));
-
-            if (ScriptInstance* script_instance = obj->get_script_instance())
-            {
-                jsb_check(script_instance);
-                const Ref script = script_instance->get_script();
-                jsb_check(script.is_valid());
-
-                script_instance->get_property_state(r_transfer_data.state);
-                r_transfer_data.script_path = script->get_path();
-            }
-        }
-    }
-
-    void Environment::finalize_transfer_out(const TransferData& p_transfer_data)
-    {
-        const Variant& variant = p_transfer_data.variant;
-
-        if (variant.get_type() == Variant::OBJECT)
-        {
-            Object* obj = variant;
-            obj->set_script_instance(nullptr);
-            free_object(obj, FinalizationType::None);
-        }
-
-        // For now, we don't do anything special with variants since Godot's variant types are thread safe and use
-        // copy-on-write semantics. Technically, it may be advantageous for us to (in future?) clear the variant in the
-        // source environment since Godot has optimizations in place that will skip reallocation of the underlying data
-        // upon mutation if there's a single reference to that data.
-    }
-
-    void Environment::transfer_in_bind(const v8::Local<v8::Context>& p_context, const TransferData& p_data)
-    {
-        if (p_data.variant.get_type() != Variant::Type::OBJECT)
-        {
-            return;
-        }
-
-        const ObjectID object_id = p_data.variant;
-        Object* instance = jsb::compat::ObjectDB::get_instance(object_id);
-
-        if (!instance)
-        {
-            JSB_LOG(Error, "transferred object not found: %d", (uint64_t) object_id);
-            return;
-        }
-
-        const bool has_script_path = !p_data.script_path.is_empty();
-
-        if (has_script_path)
-        {
-            const Ref<GodotJSScript> script = ResourceLoader::load(p_data.script_path);
-
-            if (script.is_valid())
-            {
-                // Always rebind transferred scripts onto the receiver environment.
-                // Existing instances can be stale and still reference a source worker env.
-                if (instance->get_script_instance())
-                {
-                    instance->set_script_instance(nullptr);
-                }
-
-                ScriptInstance* script_instance = script->instance_create(instance);
-
-                if (!script_instance)
-                {
-                    JSB_LOG(Error, "failed to instantiate transferred script for object %d: %s", (uint64_t) object_id, p_data.script_path);
-                }
-            }
-            else
-            {
-                JSB_LOG(Error, "failed to load transferred script for object %d: %s", (uint64_t) object_id, p_data.script_path);
-            }
-        }
-
-        if (!object_db_.has_object(instance))
-        {
-            v8::Local<v8::Object> obj;
-            jsb_check(TypeConvert::gd_obj_to_js(isolate_, p_context, instance, obj));
-
-            if (instance->is_ref_counted())
-            {
-                RefCounted* reference = static_cast<RefCounted*>(instance);
-
-                if (reference->unreference())
-                {
-                    // Uh, we really shouldn't end up here. This can only occur if another thread is doing something it
-                    // really shouldn't be doing. I guess we don't want to be responsible for a leak, but this is bad.
-                    memdelete(reference);
-                    JSB_LOG(Error, "transferred object unexpectedly freed: %d", (uint64_t) object_id);
-                    return;
-                }
-            }
-        }
-    }
-
-    void Environment::transfer_in_apply_state(const TransferData& p_data)
-    {
-        if (p_data.variant.get_type() != Variant::Type::OBJECT)
-        {
-            return;
-        }
-
-        const ObjectID object_id = p_data.variant;
-        Object* instance = jsb::compat::ObjectDB::get_instance(object_id);
-
-        if (!instance)
-        {
-            JSB_LOG(Error, "transferred object not found while applying state: %d", (uint64_t) object_id);
-            return;
-        }
-
-        if (p_data.script_path.is_empty())
-        {
-            return;
-        }
-
-        ScriptInstance* script_instance = instance->get_script_instance();
-
-        if (!script_instance)
-        {
-            const Ref<GodotJSScript> script = ResourceLoader::load(p_data.script_path);
-
-            if (!script.is_valid())
-            {
-                JSB_LOG(Error, "failed to load transferred script for object %d: %s", (uint64_t) object_id, p_data.script_path);
-                return;
-            }
-
-            script_instance = script->instance_create(instance);
-        }
-
-        for (const Pair<StringName, Variant>& pair : p_data.state)
-        {
-            script_instance->set(pair.first, pair.second);
-        }
-    }
-
-    void Environment::transfer_to_host(Environment* p_from, Environment* p_to, NativeObjectID p_worker_handle_id, const Variant& p_variant)
-    {
-        if (p_variant.get_type() == Variant::OBJECT)
-        {
-            TransferData* transfer_data = memnew(TransferData);
-            p_from->prepare_transfer_out(p_worker_handle_id, 0, p_variant, *transfer_data);
-            p_from->finalize_transfer_out(*transfer_data);
-            p_to->add_async_call(AsyncCall::TYPE_TRANSFER_, transfer_data);
-        }
-        else
-        {
-            p_to->add_async_call(AsyncCall::TYPE_TRANSFER_, memnew(TransferData(p_worker_handle_id, 0, p_variant)));
-        }
     }
 
     void Environment::_on_gc_request()
