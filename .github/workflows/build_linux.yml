@@ -73,9 +73,8 @@ jobs:
             sudo apt-get install mesa-vulkan-drivers
           fi
 
-      # 原本这里是腾磁盘步骤（rm -rf /usr/local/lib/android），实测每个 job 要跑 1.4 分钟。
-      # 普通构建（含恢复的缓存）总共只写 ~4 GB，runner 空间足够；真正吃磁盘的
-      # ASan 构建仍保留该步骤。
+      # 普通构建连同恢复的缓存只写约 4 GB，runner 空间够用，这里就不腾磁盘了；
+      # 真正吃磁盘的 ASan 构建仍保留那一步。
       - name: Restore Godot build cache
         uses: ./.github/actions/godot-cache-restore
         with:
