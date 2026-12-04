@@ -5,7 +5,6 @@
 #include "jsb_bridge_pch.h"
 #include "jsb_module.h"
 #include "jsb_object_db.h"
-#include "jsb_debugger.h"
 #include "jsb_class_info.h"
 #include "jsb_value_move.h"
 #include "jsb_statistics.h"
@@ -196,13 +195,6 @@ namespace jsb
 
         // EnvironmentFlags
         uint32_t flags_ = EF_None;
-
-#if JSB_WITH_DEBUGGER
-        JavaScriptDebugger debugger_;
-        std::promise<void> debugger_ready_promise_;
-        std::future<void> debugger_ready_future_;
-        bool wait_for_debugger_ = false;
-#endif
 
         internal::SourceMapCache source_map_cache_;
 
@@ -421,6 +413,8 @@ namespace jsb
         // will reload until next load.
         ModuleReloadResult::Type mark_as_reloading(const StringName& p_name);
 
+        // 开调试口，用的就是 node 自带的调试器（前端是 DevTools）；端口 0 表示不开。
+        // 没 node 环境（比如 Shadow）就没有调试口可开。
         void start_debugger(uint16_t p_port);
 
         // whether it's called from the same thread as the environment spawned
@@ -631,22 +625,6 @@ namespace jsb
         jsb_force_inline const ScriptClassInfoArray& get_script_classes() { return script_classes_; }
 
         void get_statistics(Statistics& r_stats) const;
-
-#if JSB_WITH_DEBUGGER
-
-        void wait_for_debugger()
-        {
-            wait_for_debugger_ = true;
-        }
-
-        void debugger_ready()
-        {
-            wait_for_debugger_ = false;
-            debugger_ready_promise_ = {};
-            debugger_ready_promise_.set_value();
-        }
-
-#endif
 
         static std::shared_ptr<Environment> _access(void* p_runtime);
 

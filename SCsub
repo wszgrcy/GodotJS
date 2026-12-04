@@ -40,7 +40,6 @@ jsb_arch = env["arch"]
 # `__cplusplus <= 201703L` and no macro turns it off, so the module env gets
 # `-std=gnu++20` further down in this file (Godot itself stays on gnu++17).
 deps_release_tag = "1.4.0"
-deps_lws_version = "4.3"
 deps_url = "https://github.com/wszgrcy/GodotJS-Dependencies/releases"
 module_path = os.path.dirname(os.path.abspath("jsb.h"))
 module_name = os.path.basename(module_path)
@@ -68,26 +67,6 @@ deps_local_dir = _find_local_deps_dir()
 # godot 4.3.1 generates `ActiveProjectItemList_` variable name with the path name (see methods.py)
 # it'll fail if the path contains '.' or any other characters invalid as variable name
 # detect and rename them for better compatibility
-
-# 目录名规则必须和依赖包里发布出来的名字一模一样：平台 + 分隔符 + 架构 + 分隔符 + release。
-# 分隔符统一用下划线（依赖包里的目录就是 macos_x86_64_release 这种写法）。
-# 名字对不上不会让构建失败，只会让 JSB_WITH_LWS 静默变成 0：引擎照编，调试桥没了。
-lws_prebuilt_libs = LibraryDescriptor("lws", \
-[
-    LibraryDetails("windows", "x86_64", "websockets_static.lib",  "_"),
-    LibraryDetails("windows", "arm64",  "websockets_static.lib",  "_"),
-    LibraryDetails("linux",   "x86_64", "libwebsockets.a", "_"),
-    LibraryDetails("linux",   "arm64",  "libwebsockets.a", "_"),
-    LibraryDetails("macos",   "x86_64", "libwebsockets.a", "_"),
-    LibraryDetails("macos",   "arm64",  "libwebsockets.a", "_"),
-    LibraryDetails("ios",     "arm64",  "libwebsockets.a", "_"),
-    # iOS 模拟器：Godot 用 arch=x86_64 加 simulator=yes 出模拟器包，SDK 与设备版不同，
-    # 所以是单独一份库。
-    LibraryDetails("ios",     "x86_64", "libwebsockets.a", "_"),
-    LibraryDetails("android", "x86_64", "libwebsockets.a", "_"),
-    LibraryDetails("android", "arm32",  "libwebsockets.a", "_"),
-    LibraryDetails("android", "arm64",  "libwebsockets.a", "_"),
-])
 
 class CompileDefines:
     def __init__(self, name, value, help = None):
@@ -470,11 +449,8 @@ def download_dependency(name, version, target_dir):
     except Exception as e:
         check(False, f"Failed to download or extract {name}: {str(e)}")
 
-# Node 自带 V8，引擎头文件与库全仍来自 Node 的包；调试桥用的 lws 仍旧单独取。
-if is_library_supported(lws_prebuilt_libs):
-    download_dependency("lws", deps_lws_version, "lws")
-
-lws_support = validate_library_support(lws_prebuilt_libs) if node_link_plan is not None else None
+# Node 自带 V8，引擎需要的头文件与库全来自 Node 的包。调试口由 Node 自带的 inspector
+# 提供（见 Environment::start_debugger），不再需要额外的 WebSocket 库。
 
 jsb_defines = [
     CompileDefines("JSB_USE_TYPESCRIPT", 1 if env["use_typescript"] else 0),
@@ -496,11 +472,6 @@ jsb_defines = [
     CompileDefines("JSB_WITH_EDITOR_UTILITY_FUNCS", 1 if jsb_platform != "web" and env.editor_build else 0, [
         "Enables 'jsb.editor'",
     ]),
-    CompileDefines("JSB_WITH_LWS", 1 if lws_support is not None else 0, [
-        "NOTE: Currently using `libwebsockets` to handle v8 debugger connections, since Godot's `modules/websocket` fails to handshake with `devtools`",
-        "`devtools` does not respond to the upgrade request with a `sec-websocket-protocol` header which does not apply the handshake requirements of `WSLPeer`",
-        "and the connection will break immediately by `devtools` if `selected_protocol` is assigned manually in `WSLPeer`",
-    ]),
     CompileDefines("JSB_NATIVE_ESM", 1 if env["jsb_native_esm"] else 0, [
         "Enable the additive native ESM module resolver (`.mjs`, plus `.js` whose nearest package.json says `\"type\": \"module\"`).",
         "When enabled, those modules are compiled via `v8::ScriptCompiler::CompileModule`, so `import`/`export`, `import.meta`, `import()`, cyclic imports and top-level await work the way V8 implements them. Other `.js`/`.cjs`/`.json` stay on the CommonJS path; importing one of those from an ES module goes through a generated bridge module.",
@@ -519,7 +490,6 @@ zero_terminated = is_defined("JSB_WITH_WEB")
 
 print("compiling:", module_name)
 print("javascript engine:", "node" if is_defined("JSB_WITH_NODE") else "web" if is_defined("JSB_WITH_WEB") else "none")
-print("websocket lib:", "lws" if is_defined("JSB_WITH_LWS") and is_defined("JSB_WITH_V8") else "none")
 print("platform:", jsb_platform)
 print("arch:", jsb_arch)
 print("zero_terminated:", zero_terminated)
@@ -788,27 +758,6 @@ if node_link_plan is not None:
     # 链接：Node 的库要排在 Godot 自己的目标文件后面（Node 反过来引用 Godot 链的 zlib），
     # LIBS 会被排到前面去，所以这里直接拼到链接命令行末尾。
     append_to_link_command(env, node_link_flags(node_link_plan))
-
-# lws
-if is_defined("JSB_WITH_LWS"):
-    lws_missing_msg = "The prebuilt lws lib is missing? Please build it at first."
-    lws_basename = lws_support[1].platform_base()
-    lws_lib_path = f"lws/{lws_basename}/{lws_support[1].libname}"
-    check(os.path.exists(lws_lib_path), lws_missing_msg)
-
-    if jsb_platform in ["macos"]:
-        env_jsb.Append(CPPPATH=[f"lws/{lws_basename}/include"])
-        env.Append(LIBPATH=[f'#modules/{module_name}/lws/{lws_basename}'])
-        env.Append(LINKFLAGS=["-lwebsockets"])
-    elif jsb_platform in ["linux", "windows", "android", "ios"]:
-        env_jsb.Append(CPPPATH=[f"lws/{lws_basename}/include"])
-        env.Append(LIBS=[File(lws_lib_path)])
-    else:
-        check(False, f'lws is not supported on {env["platform"]}')
-
-    # platform-specific defines
-    if env.msvc and env["vsproj"]:
-        env.Append(CPPPATH=[f"#modules/{module_name}/lws/{lws_basename}/include"])
 
 if is_defined("JSB_WITH_WEB"):
     check(os.path.exists("impl/web/js"), "impl/web/js (GodotJS web bridge) has not been built")

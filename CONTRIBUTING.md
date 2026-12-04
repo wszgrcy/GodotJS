@@ -31,12 +31,9 @@
         ┃    ┣━ docs
         ┃    ┣━ impl
         ┃    ┣━ internal
-        ┃    ┣━ lws
-        ┃    ┣━ quickjs
-        ┃    ┣━ quickjs-ng
         ┃    ┣━ scripts
         ┃    ┣━ tests
-        ┃    ┣━ v8
+        ┃    ┣━ node
         ┃    ┃   ┣━ include
         ┃    ┃   ┣━ linux.x86_64.release
         ┃    ┃   ┣━ macos.arm64.release

@@ -32,7 +32,7 @@
 | 8 | Node 内置模块白名单 | 44 项 | `bridge/jsb_node_module_resolver.cpp:23` 的 `kBuiltins` 数组：允许 `require("fs")` 这类裸名字命中 Node 的内置模块 | `sed -n '/kBuiltins\[\]/,/};/p' bridge/jsb_node_module_resolver.cpp \| grep -oE '"[a-z_0-9]+"' \| wc -l` |
 | 9 | 业务代码显式用到的 `node:` 模块 | 6 个 | `node:fs`、`node:path`、`node:http`、`node:url`、`node:child_process`、`node:worker_threads`（只在测试脚本和构建脚本里） | `grep -rhoE "['\"]node:[a-z_]+" --include=*.ts --include=*.mts --include=*.js --include=*.mjs --exclude-dir=node_modules --exclude-dir=node --exclude-dir=out . \| sort -u` |
 | 10 | 新增设置 | 12 条项目级 + 8 条编辑器 | `internal/jsb_settings.cpp`：12 条 `kRt*`（8 条运行期 + 4 条导出期，都用 `_GLOBAL_DEF`），8 条 `kEd*`（用 `_EDITOR_DEF`）；调试器端口在两边各一份（运行期 9229 / 编辑器 9230） | `grep -c "static constexpr char kRt" internal/jsb_settings.cpp`；`grep -c "static constexpr char kEd" internal/jsb_settings.cpp` |
-| 11 | 平台差异开关 | 3 组 | `JSB_WITH_NODE`（桌面/移动）、`JSB_WITH_WEB`（浏览器导出）、`JSB_WITH_LWS`（调试桥，跟着 Node 包是否存在走） | `grep -n "JSB_WITH_NODE\|JSB_WITH_WEB\|JSB_WITH_LWS" SCsub` |
+| 11 | 平台差异开关 | 2 组 | `JSB_WITH_NODE`（桌面/移动）、`JSB_WITH_WEB`（浏览器导出）。调试口不算开关，Node 自带 | `grep -n "JSB_WITH_NODE\|JSB_WITH_WEB" SCsub` |
 | 12 | Node 包内 C++ 单测 | 7 个文件 / 54 个 TEST_CASE | `tests/jsb/`：`test_jsb_esm_runtime.h` 24、`test_jsb_script_class_name.h` 13、`test_jsb_any_runtime.h` 14、`test_jsb_sarray.h` 3。这些用例拿到的 Environment 就是真的 Node 环境 | `for f in tests/jsb/*.h; do printf "%s %s\n" "$f" "$(grep -c TEST_CASE $f)"; done` |
 | 13 | 集成测试脚本 | 22 个（`.ts`/`.js`） | `tests/project/tests/**`，由 `scripts/test/run-runtime-matrix.mts` 驱动，断言靠输出里的 sentinel 字符串 | `find tests/project/tests -name "*.ts" -o -name "*.js" \| grep -v node_modules \| wc -l` |
 | 14 | CI 运行期验收 | 3 个平台的编译 job | CI 只在 linux / macos / windows 三个 job 里跑 `[jsb]*` 单测（linux 跑两遍：普通构建 + ASan 构建） | `grep -rn "test-case=\"\[jsb\]\*\"" .github/workflows/*.yml` |
@@ -57,9 +57,8 @@
 | `SCsub:165` `node_archive_localizations` + `:178` `localize_archive_symbols()` + `:290` 使用点 | 把静态库里没加下划线前缀的 `dl*` 符号改名（当前只有 `libffi.a`，产物改名成 `.fixed`），避开与 Godot 冲突 | 同上 | 符号冲突 → 链接期重复定义 |
 | `SCsub:319` `download_node_bundle()`，`:331` 包名、`:332` URL、`:347` `tar --zstd` 解压 | 包不在 `node/` 里就下载。包名 `node_<版本>_<平台>.<架构>.tar.zst`，从 `deps_url`（`:44` = `github.com/wszgrcy/GodotJS-Dependencies/releases`）的 `download/node-<版本>/` 取。下载前会先在本地目录找现成的包：`GODOTJS_DEPS_DIR`，或者与仓库同级的 `GodotJS-Dependencies/dist`（`:48`-`:56`、`:66`） | 本地首次构建、CI | 没有外网 / 没有 zstd / 平台不在发布清单里 → 构建中止 |
 | `SCsub:362`、`:365`、`:371` | 检测并拒绝已经废弃的参数（`jsb_use_node` 之类），给出「该怎么改」的报错文案 | 同上 | — |
-| `SCsub:477` `lws_support = validate_library_support(lws_prebuilt_libs) if node_link_plan is not None else None`（清单在 `:75`-`:90`，`:474` 先问本平台有没有） | **调试桥（libwebsockets）能不能用，先取决于有没有 Node 包**；本平台没命中清单就直接算 None，命中了但库文件不在磁盘上则构建中止（`:794`） | 同上 | 平台目录名/分隔符对不上时只让 `JSB_WITH_LWS` 静默变成 0（`:74` 的注释写得很明白：引擎照编，调试桥没了）。`6fbe299` 修的就是 macOS x86_64 与 iOS 名单写错导致的一直没链进来 |
-| `SCsub:481`/`:485`/`:490`/`:499`/`:504` | 生成 `jsb.gen.h` 的开关：`JSB_WITH_V8`、`JSB_WITH_NODE`、`JSB_WITH_WEB`、`JSB_WITH_LWS`、`JSB_NATIVE_ESM`（非 web 平台强制 1） | 同上 | 宏漏配 → 编译期 `#error`（`impl/v8/jsb_v8_global_init.h:10`）或者运行期功能整块消失 |
-| `SCsub:521`、`:522` | scons 启动信息里打印用的 JS 运行时与 websocket 库 | 同上 | — |
+| `SCsub:457`/`:461`/`:466`/`:472`/`:475` | 生成 `jsb.gen.h` 的开关：`JSB_WITH_V8`、`JSB_WITH_NODE`、`JSB_WITH_WEB`、`JSB_WITH_EDITOR_UTILITY_FUNCS`、`JSB_NATIVE_ESM` | 同上 | 宏漏配 → 编译期 `#error`（`impl/v8/jsb_v8_global_init.h:10`）或者运行期功能整块消失 |
+| `SCsub:491`、`:492` | scons 启动信息里打印用的 JS 运行时 | 同上 | — |
 | `SCsub:761` `use_cxx20_for_v8_headers()` + `:772` `-std=gnu++20` | 只在链接了 Node 包时把本模块的 C++ 标准提到 20（Godot 本体仍是 17）。原因是 Node 自带的 V8 头文件对 C++17 直接 `#error` | 同上 | 不加 → 编 V8 头文件时报 `#error` |
 | `SCsub:775`-`:786` | 加入 `node/include`、`node/include/node`；把 `config.gypi` 的宏塞进 `CPPDEFINES`（`:783`）；源码集只加 `impl/v8/*.cpp`（`:784`）和 `impl/node/*.cpp`（`:785`）并额外定义 `JSB_WITH_NODE=1`（`:786`） | 同上 | `impl/node/*.cpp` 漏加 → 链接期找不到 `jsb::impl::Node::` 符号 |
 | `SCsub:387` `node_link_flags()`（MSVC `/WHOLEARCHIVE` `:397`、macOS `-Wl,-force_load` `:401`、GNU `-Wl,--whole-archive` `:405`）+ `:414` `append_to_link_command` + `:790` 调用 | 按 `link.txt` 原样回灌链接参数，并且**整包**塞进去。理由写在 `link.txt` 的性质上：Node 的内置模块靠静态库里的自注册初始化器，普通链接会把没被直接引用的目标文件丢掉，变成"模块找不到"或启动即崩 | 链接阶段 | 不加 whole-archive → `--help` 都能跑，但 `require("node:fs")` 之类当场炸 |
@@ -67,7 +66,7 @@
 | `SCsub:824`-`:843` `generate_code()` | 把前端产物内嵌进引擎：运行期只内嵌 `scripts/out/jsb.runtime.bundle.js`，编辑器构建再追加 `jsb.editor.bundle.js`、各份 `.d.ts`/`.js.map`，以及给新项目铺的 `package.json`/`tsconfig.json`/`.gdignore` 模板 | 同上 | preset 生成失败 → 引擎里没有 runtime bundle，脚本一行都跑不了 |
 | `SCsub:846`、`:853`、`:857`、`:859`、`:865` | `register_types.cpp` + `jsb_project_preset.gen.cpp` 是公共源文件（`:846`）；`tests=yes` 时编入 `tests/jsb_tests.cpp` 并定义 `TESTS_ENABLED`（`:853`）；`env.editor_build` 时才编 `weaver-editor/*.cpp`（`:857`、`:859`）；最后 `generate_jsb_gen_header()` 落地 `jsb.gen.h`（`:865`，函数体在 `:481`-`:522`） | 同上 | 编辑器源码集漏掉 → 没有插件、没有代码生成 |
 | `SCsub:496` | `JSB_WITH_EDITOR_UTILITY_FUNCS`：非 web 且 editor build 才开，注释直接写着 "Enables 'jsb.editor'" | 同上 | 关了 JS 侧拿不到 `jsb.editor.*` |
-| `jsb.gen.h:13`/`:18`/`:24`/`:32`/`:37`、`jsb.config.h:20`/`:25`/`:71`/`:114`/`:118`/`:124`/`:145`/`:149` | 最终落到头文件里的开关清单：`JSB_WITH_V8`、`JSB_WITH_NODE`、`JSB_WITH_WEB`、`JSB_WITH_LWS`、`JSB_NATIVE_ESM`、`JSB_WITH_ESSENTIALS`、`JSB_WITH_DEBUGGER`、`JSB_SUPPORT_ASYNC_MODULE_LOADER`、`JSB_THREADING`、`JSB_V8_CPPGC`、`JSB_V8_JITLESS`、`.worker.js`/`.test.js` 不进资源系统的开关 | 编译期常量 | — |
+| `jsb.gen.h`（由 `SCsub` 生成）、`jsb.config.h` | 最终落到头文件里的开关清单：`JSB_WITH_V8`、`JSB_WITH_NODE`、`JSB_WITH_WEB`、`JSB_NATIVE_ESM`、`JSB_WITH_ESSENTIALS`、`JSB_SUPPORT_ASYNC_MODULE_LOADER`、`JSB_THREADING`、`JSB_V8_CPPGC`、`JSB_V8_JITLESS`、`.worker.js`/`.test.js` 不进资源系统的开关 | 编译期常量 | — |
 
 ---
 
@@ -251,10 +250,10 @@ Godot 主循环（每帧）Main::iteration()
 
 | 位置 | 做什么 | 什么时候跑 | 坏了会怎样 |
 |---|---|---|---|
-| `bridge/jsb_debugger.cpp:8`、`jsb.config.h:25` | 整块功能受 `JSB_WITH_LWS && JSB_WITH_V8 && JSB_DEBUG` 三重限制 | 编译期 | release 构建根本没有调试器（`:548`-`:560` 是禁用分支，整套接口是空实现） |
-| `bridge/jsb_debugger.cpp:261`、`:262`、`:271`、`:273`、`:274`、`:169` | 建 `v8_inspector::V8Inspector` + libwebsockets 服务；前端通道用 `v8_inspector::StringBuffer` 协议（`sendResponse`/`sendNotification`）把消息原样转给 DevTools | 启动调试 | lws 库没链进来 → 构建期就报缺库（第 1 节 `SCsub:477`） |
-| `bridge/jsb_debugger.cpp:283`、`:287`；`bridge/jsb_environment.cpp:665`、`:434`、`:977` | `update()` 里 `lws_service(wss_, -1)` 处理连接；由 `Environment::update()` 每帧驱动 | 每帧 | 不驱动 → Chrome DevTools 连上就断 |
-| `bridge/jsb_debugger.cpp:416`、`:442`、`:467` | 自己实现 DevTools 需要的 `/json/list`、`/json/version` 与 source map 的 `.map` 请求 | 前端连入时 | 少了这些端点，DevTools 只会显示"无目标" |
+| `bridge/jsb_environment.cpp:966` `start_debugger` | 环境建好、项目脚本还没开始加载时开调试口；端口为 0 或者没有 Node 环境（Shadow）就不开 | 环境初始化 | 没开 → DevTools 列不到目标；开晚了（脚本已编译）→ 脚本列表是空的，断点打不上 |
+| `impl/node/jsb_node.cpp:370` `open_devtools` | 执行 `process.getBuiltinModule('node:inspector').open(port, host, wait)`。调试口、WebSocket、`/json` 系列端点、断点、读源码全部由 Node 与 V8 提供，GodotJS 不再自己写一份 | 同上 | 端口被占之类的原因开不起来 → `open_devtools` 返回 false，只有 Node 自己打的一行错误，引擎不额外报错 |
+| `internal/jsb_settings.cpp:28`、`:30`、`:214`、`:233` | `debugger_port`（默认 9229）与 `wait_for_debugger`（启动就等前端连上来再跑） | 启动 | 端口写 0 就是关调试；`wait_for_debugger` 忘了关会把启动卡住 |
+| `impl/v8/jsb_v8_helper.h:210` | 给编译出的脚本追加 `//# sourceMappingURL=<source_map_base_url>/<文件>.map`，让 DevTools 去本地 devserver 取 source map | 编译脚本时 | base url 配错 → DevTools 里只能看到编译后的 JS，对不上 `.ts` |
 | `bridge/jsb_debugger.cpp:291`、`:325`、`bridge/jsb_environment.cpp:1459` | 断点暂停时在本线程里跑消息循环；`get_wait_for_debugger()` 决定是否开局就等调试器（编辑器里不等） | 命中断点 | 暂停时不泵 → 断点直接卡死整个引擎 |
 | `internal/jsb_settings.cpp:92`、`:28`、`:15`、`:214` | 端口来自项目设置 `jsb/runtime/debugger/debugger_port`（默认 9229），编辑器侧另有一份 `jsb/debugger/editor_port`（`:15`）；读取集中在 `Settings::get_debugger_port()`（`:214`） | 启动 | 端口被占 → 调试器静默不可用 |
 | `internal/jsb_source_map.cpp`、`jsb_source_map_cache.cpp` | source map 解析与缓存，配合设置 `source_map_enabled`、`debugger_source_map_base_url` | 断点定位 | 关了就只能看编译后的 JS |
@@ -297,7 +296,7 @@ Godot 主循环（每帧）Main::iteration()
 | linux / macos / windows | Node 包（V8 + ICU + libuv + 内置模块） | `SCsub:775`-`:790`、`impl/node/jsb_node.cpp` | 三个平台各自一份 Node 包（`node/linux.x86_64.release` 等），构建时链接 |
 | android / ios | 同上，但要额外补 libc++ 符号 | `impl/v8/jsb_libcxx_hash_compat.cpp:21`（`ANDROID_ENABLED`） | Node 静态库按非 libc++ 编的，缺 `__hash_memory` 之类符号；缺了就是链接期 undefined symbol。iOS 还要 `JSB_V8_JITLESS`（`jsb.config.h:124`） |
 | web（浏览器导出） | **完全没有 Node**，走浏览器 JS 引擎 | `impl/web/`（40 个文件）、`impl/web/jsb_web_global_init.cpp:9` | `SCsub:490` 把 `JSB_WITH_WEB` 置 1、`JSB_WITH_NODE` 不定义；浏览器侧还需要额外编译的 `impl/web/js/*.js` glue（`SCsub:819`、`:820`）。web 导出与 Node 相关的代码全部走 `#if !JSB_WITH_NODE` 分支 |
-| 调试桥（lws） | 跟 Node 包走 | `SCsub:75`-`:90`（支持的平台架构清单）、`:474`、`:477`、`:499` | 清单里的分隔符必须与依赖包里的目录名逐字一致（`:73` 注释：统一用下划线）。对不上不会报错，只会静默把 `JSB_WITH_LWS` 置 0，该平台就没有调试器（`6fbe299` 修的就是这个） |
+| 调试口 | 跟 Node 走，跟平台无关 | `bridge/jsb_environment.cpp:966`、`impl/node/jsb_node.cpp:370` | Node 自带的 inspector 自己监听 WebSocket，只绑 `127.0.0.1`；GodotJS 这边不再有单独的 WebSocket 依赖包 |
 | Windows 专项 | 线程命名与子进程 | `internal/jsb_thread_util.cpp:28`、`internal/jsb_process.cpp:6`、`weaver-editor/jsb_editor_plugin.cpp:1059` | Windows 要动态取 `SetThreadDescription` 才能给线程命名；子进程实现有 Windows 分支；tsc 写死用 `node.exe` |
 | CI 覆盖 | linux/macos/windows 跑单测 | 见第 12 节 | android/ios/web 只编不跑 |
 
@@ -397,7 +396,3 @@ Godot 主循环（每帧）Main::iteration()
     `weaver/jsb_script.cpp:558` 的 TODO 仍在说 "reloading script instances in worker threads"。
 17. **`reload_tool_script` 是空实现。**
     `weaver/jsb_script_language.cpp:305`、`:308` 直接忽略并打 TODO。编辑器里热重载工具脚本不会生效。
-18. **依赖包名单写错是静默失效，不报错。**
-    `SCsub:74` 自己就写着：名字对不上只让 `JSB_WITH_LWS` 变 0，引擎照编。
-    `6fbe299` 修的是已经写错的两个平台，但机制没变：新增平台或者依赖包改目录名，
-    现象只是“调试器连不上”，没有任何日志提示。建议名单没命中时至少打一条 WARNING。

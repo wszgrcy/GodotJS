@@ -431,11 +431,7 @@ namespace jsb
                 register_primitive_bindings(this);
             }
 
-#if JSB_WITH_DEBUGGER
-            debugger_ready_future_ = debugger_ready_promise_.get_future();
             //TODO call `start_debugger` at different stages for Editor/Game Runtimes.
-#endif
-
             start_debugger(p_params.debugger_port);
         }
     }
@@ -565,10 +561,6 @@ namespace jsb
             while (!function_bank_.is_empty()) function_bank_.remove_last();
             // function_bank_.clear();
 
-#if JSB_WITH_DEBUGGER
-            debugger_.on_context_destroyed(context);
-            debugger_.drop();
-#endif
             context->SetAlignedPointerInEmbedderData(kContextEmbedderData, nullptr, v8::kEmbedderDataTypeTagDefault);
 
 #if JSB_NATIVE_ESM && JSB_WITH_V8
@@ -661,9 +653,6 @@ namespace jsb
             }
         }
 
-#if JSB_WITH_DEBUGGER
-        debugger_.update();
-#endif
         variant_allocator_.drain();
     }
 
@@ -991,12 +980,8 @@ namespace jsb
             }
         }
 #endif
-#if JSB_WITH_DEBUGGER
-        JSB_HANDLE_SCOPE(isolate_);
-
-        debugger_.init(isolate_, p_port);
-        debugger_.on_context_created(context_.Get(isolate_));
-#endif
+        // 调试口是 node 自带的，没 node 环境就没得开。
+        jsb_unused(p_port);
     }
 
     void Environment::get_statistics(Statistics& r_stats) const
@@ -1467,27 +1452,6 @@ namespace jsb
     {
         JSB_BENCHMARK_SCOPE(JSRealm, load);
         this->check_internal_state();
-
-#if JSB_WITH_DEBUGGER
-        static const auto debugger_connection_pool_duration = std::chrono::milliseconds(50);
-
-        if (wait_for_debugger_)
-        {
-            JSB_LOG(Log, "Waiting for debugger to be ready...");
-
-            do
-            {
-                debugger_.update(); // process incoming debugger connections
-
-                std::future_status status = debugger_ready_future_.wait_for(debugger_connection_pool_duration);
-
-                if (status == std::future_status::ready)
-                {
-                    break;
-                }
-            } while (wait_for_debugger_);
-        }
-#endif
 
         v8::Isolate* isolate = get_isolate();
         v8::Isolate::Scope isolate_scope(isolate);
