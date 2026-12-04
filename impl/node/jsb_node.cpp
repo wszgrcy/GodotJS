@@ -216,14 +216,12 @@ namespace jsb
             //   两边都挂钩子会互相覆盖。
             // - kNoGlobalSearchPaths: 不去 $HOME/.node_modules 和 NODE_PATH 里找模块，
             //   打出来的游戏不该被玩家机器上装了什么影响。
-            // - kNoCreateInspector / kNoStartDebugSignalHandler: 调试走 GodotJS 自己的调试桥，
-            //   也不让 node 去占 SIGUSR1。
+            // - kNoStartDebugSignalHandler: 不去占 SIGUSR1。调试口另说，见 open_devtools。
             // - kTrackUnmanagedFds: fs.open 打开的 fd 在收摊时一并关掉。
             // - 故意不给 kOwnsProcessState: 这个进程是 Godot 的，JS 不该能改它的工作目录、进程标题这些。
             const node::EnvironmentFlags::Flags env_flags = static_cast<node::EnvironmentFlags::Flags>(
                 node::EnvironmentFlags::kNoRegisterESMLoader |
                 node::EnvironmentFlags::kNoGlobalSearchPaths |
-                node::EnvironmentFlags::kNoCreateInspector |
                 node::EnvironmentFlags::kNoStartDebugSignalHandler |
                 node::EnvironmentFlags::kTrackUnmanagedFds);
 
@@ -367,6 +365,53 @@ namespace jsb
                 return v8::Local<v8::Function>();
             }
             return state->require.Get(isolate);
+        }
+
+        bool Node::open_devtools(NodeState* state, v8::Isolate* isolate, v8::Local<v8::Context> context,
+            uint16_t p_port, bool p_wait)
+        {
+            if (state == nullptr || state->env == nullptr)
+            {
+                return false;
+            }
+
+            v8::HandleScope handle_scope(isolate);
+            v8::Context::Scope context_scope(context);
+            v8::TryCatch try_catch(isolate);
+
+            // process.getBuiltinModule 是 node 公开的拿内置模块的入口，不要求当前在模块作用域里。
+            const String code = String("process.getBuiltinModule('node:inspector').open(") + itos((int) p_port) +
+                String(", '127.0.0.1', ") + (p_wait ? "true" : "false") + String(");");
+
+            v8::Local<v8::String> source;
+            if (v8::String::NewFromUtf8(isolate, code.utf8().get_data()).ToLocal(&source) == false)
+            {
+                return false;
+            }
+
+            v8::Local<v8::Script> script;
+            if (v8::Script::Compile(context, source).ToLocal(&script) == false)
+            {
+                JSB_LOG(Error, "node: cannot compile the debugger switch");
+                return false;
+            }
+
+            v8::Local<v8::Value> ignored;
+            if (script->Run(context).ToLocal(&ignored) == false)
+            {
+                String message = "(unknown error)";
+                if (!try_catch.Message().IsEmpty())
+                {
+                    v8::Local<v8::Message> detail = try_catch.Message();
+                    v8::String::Utf8Value utf8(isolate, detail->Get());
+                    message = String::utf8(*utf8);
+                }
+                JSB_LOG(Error, "node: cannot open the debugger port %d: %s", (int) p_port, message.utf8().get_data());
+                return false;
+            }
+
+            JSB_LOG(Log, "node: DevTools listens on ws://127.0.0.1:%d", (int) p_port);
+            return true;
         }
     }
 }

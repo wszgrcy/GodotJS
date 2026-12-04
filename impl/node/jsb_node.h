@@ -67,6 +67,12 @@ namespace jsb
             // node 的 require。GodotJS 自己的 require 处理不了 node: 内置模块和真实磁盘上的
             // node_modules，就转给它。返回空表示这个环境没有 node 环境（Worker/Shadow）。
             static v8::Local<v8::Function> get_require(NodeState* state, v8::Isolate* isolate);
+
+            // 打开 node 自带的 DevTools 调试口（ws://127.0.0.1:<p_port>）。p_wait 为真时会卡到
+            // 前端连上来。只能在项目脚本还没加载的时候叫，迟了先前编译的脚本在 DevTools
+            // 里看不到。返回 false = 这个环境没有 node 环境，或者开启失败。
+            static bool open_devtools(NodeState* state, v8::Isolate* isolate, v8::Local<v8::Context> context,
+                uint16_t p_port, bool p_wait);
         };
     }
 }
