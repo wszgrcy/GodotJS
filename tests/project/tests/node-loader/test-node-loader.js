@@ -173,6 +173,12 @@ class TestNodeLoader extends godot.Node {
 				() => nodeRequire(`${FIXTURES}/fx-area.ts`).tag, "ts-from-res");
 			expectNoThrow("require .ts 两次拿到的是同一个模块",
 				() => nodeRequire(`${FIXTURES}/fx-area.ts`) === nodeRequire(`${FIXTURES}/fx-area.ts`), true);
+			// CommonJS 写法的 TypeScript 源文件：内嵌的运行期模块就是这种形态
+			expectNoThrow("require CommonJS 写法的 .cts 的 pages_of()",
+				() => nodeRequire(`${FIXTURES}/fx-cjs-ts.cts`).pages_of({ pages: 512 }), 512);
+			expectNoThrow("CommonJS 写法的 .cts 里能 require 到引擎模块",
+				() => nodeRequire(`${FIXTURES}/fx-cjs-ts.cts`).godot_node_is_function, true);
+
 			// 类型剥离只剥不转译：enum / 装饰器要转译才能跑，这里必须报 Node 的原话，我们不兜
 			expectThrowsIncluding("require 用 enum 的 .ts",
 				() => nodeRequire(`${FIXTURES}/fx-enum.ts`), "strip-only mode");
