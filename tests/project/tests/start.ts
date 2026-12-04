@@ -23,6 +23,7 @@ export default class Start extends Node {
                 "res://tests/script-class/ScriptClass.tscn",
                 "res://tests/papaparse/Papaparse.tscn",
                 "res://tests/os-executor/OSExecutor.tscn",
+                "res://tests/node-loader/NodeLoader.tscn",
                 "res://tests/worker/Worker.tscn",
             ];
 

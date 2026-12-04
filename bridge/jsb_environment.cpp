@@ -14,6 +14,7 @@
 #include "jsb_native_esm_resolver.h"
 #include "jsb_thread_safe_for_nodes_scope.h"
 #include "jsb_node_module_resolver.h"
+#include "jsb_node_module_hooks.h"
 
 #include "../impl/node/jsb_node.h"
 
@@ -429,6 +430,12 @@ namespace jsb
 
                 Essentials::register_(isolate_, context, global);
                 register_primitive_bindings(this);
+
+#if JSB_WITH_NODE
+                // res:// / user:// 交给 Node 的加载器：必须在脚本开始加载之前装好，
+                // 后面第一次 require/import 到这些路径时才认得它们。Shadow 环境没有 node 环境，返回 false。
+                install_node_module_hooks(this);
+#endif
             }
 
             //TODO call `start_debugger` at different stages for Editor/Game Runtimes.
