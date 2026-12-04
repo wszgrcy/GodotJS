@@ -257,7 +257,16 @@ namespace jsb
             v8::Isolate* isolate = promise->GetIsolate();
 #endif
             jsb_check(isolate != nullptr);
-            jsb_unused(promise);
+
+            // V8 报这条的时机是「reject 的那一刻还没有人接」，但「reject 之后紧接着才挂上处理」是合法写法：
+            // `import(...)` 的 Promise 是引擎先造好、调用方拿到以后才接上的，Node 读 ES 模块时也是先把
+            // 求值失败的那个 Promise 换成抛出的异常。所以这里不直接报，先记下来，等这一帧的 JS 跑完再判，
+            // 中途被接住的就不算未处理（Node 自己也是这么判的）。
+            if (Environment* env = Environment::wrap(isolate))
+            {
+                env->note_promise_rejection(promise, message.GetValue());
+                return;
+            }
 
             const String str = impl::Helper::to_string_without_side_effect(isolate, message.GetValue());
             JSB_LOG(Error, "unhandled promise rejection: %s", str);
@@ -550,6 +559,9 @@ namespace jsb
 
         flags_ |= EF_PreDispose;
 
+        // 收摊前把还攒着的拒绝报完，最后一帧里 reject 掉的东西不要退得悄无声息
+        report_pending_rejections();
+
 #if JSB_WITH_NODE
         {
             // 收摊顺序照 node 自己嵌 node 的做法：先在 isolate 与 context 还进入着的时候把 JS 世界关掉
@@ -605,8 +617,81 @@ namespace jsb
         EnvironmentStore::get_shared().remove(this);
     }
 
+    void Environment::note_promise_rejection(v8::Local<v8::Promise> p_promise, v8::Local<v8::Value> p_reason)
+    {
+        // 一帧里可能 reject 掉一大批，每条都要占一个全局引用（会把对应的 Promise 一直留着），
+        // 所以攒够就先当场报掉几轮，不让它无限期堆到帧末。
+        static constexpr int kMaxPendingRejections = 256;
+        if ((int) pending_rejections_.size() >= kMaxPendingRejections)
+        {
+            JSB_LOG(Error, "unhandled promise rejection: %s",
+                impl::Helper::to_string_without_side_effect(isolate_, p_reason));
+            return;
+        }
+
+        PendingPromiseRejection item;
+        item.promise.Reset(isolate_, p_promise);
+        item.reason.Reset(isolate_, p_reason);
+        pending_rejections_.push_back(std::move(item));
+    }
+
+    void Environment::drop_promise_rejection(const v8::Local<v8::Value>& p_reason)
+    {
+        if (pending_rejections_.empty() || p_reason.IsEmpty())
+        {
+            return;
+        }
+
+        for (auto it = pending_rejections_.begin(); it != pending_rejections_.end();)
+        {
+            if (p_reason == it->reason.Get(isolate_))
+            {
+                it = pending_rejections_.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+    }
+
+    void Environment::report_pending_rejections()
+    {
+        if (pending_rejections_.empty())
+        {
+            return;
+        }
+
+        if (context_.IsEmpty())
+        {
+            // 报错文本要拼字符串，没上下文就拼不出来（拼不出来也不能把这些引用一直带在身上）
+            pending_rejections_.clear();
+            return;
+        }
+
+        const v8::Isolate::Scope isolate_scope(isolate_);
+        const v8::HandleScope handle_scope(isolate_);
+        const v8::Context::Scope context_scope(context_.Get(isolate_));
+        v8::Isolate* isolate = isolate_;
+        for (const PendingPromiseRejection& item : pending_rejections_)
+        {
+            const v8::Local<v8::Value> promise = item.promise.Get(isolate);
+            if (!promise.IsEmpty() && promise.As<v8::Promise>()->HasHandler())
+            {
+                // 这一帧里已经被接住了，不算未处理
+                continue;
+            }
+            JSB_LOG(Error, "unhandled promise rejection: %s",
+                impl::Helper::to_string_without_side_effect(isolate, item.reason.Get(isolate)));
+        }
+        pending_rejections_.clear();
+    }
+
     void Environment::update()
     {
+        // 上一轮 JS 里 reject 掉、到这一步仍然没人接的，才算未处理
+        report_pending_rejections();
+
 #if JSB_WITH_NODE
         // node 的定时器、异步 IO 排在 libuv 循环和它的线程池里，每帧各转一轮
         impl::Node::pump(node_, isolate_, context_);
