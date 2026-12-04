@@ -3,6 +3,8 @@
 #include "jsb_bridge_helper.h"
 #include "jsb_environment.h"
 
+#include <vector>
+
 namespace jsb
 {
 #if !JSB_WITH_ESSENTIALS
@@ -243,11 +245,82 @@ namespace jsb
         }
     }
 
+    // 给已有的（node 的）console 包一层：先调它原来的方法，终端和 DevTools 都靠它输出；
+    // 再按 Godot 的通道报一次，编辑器的输出面板、错误统计才看得见 JS 的警告和错误。
+    static void _forward_console_call(const v8::FunctionCallbackInfo<v8::Value>& info,
+        v8::Local<v8::Context> context,
+        void (*p_report)(const v8::FunctionCallbackInfo<v8::Value>&))
+    {
+        v8::Isolate* isolate = info.GetIsolate();
+        const v8::Local<v8::Value> original = info.Data();
+
+        if (original->IsFunction())
+        {
+            const impl::TryCatch try_catch(isolate);
+            std::vector<v8::Local<v8::Value>> argv;
+            argv.reserve(info.Length());
+
+            for (int i = 0; i < info.Length(); i++)
+            {
+                argv.push_back(info[i]);
+            }
+
+            v8::Local<v8::Value> ignored;
+            original.As<v8::Function>()->Call(context, info.This(), (int) argv.size(), argv.data()).ToLocal(&ignored);
+        }
+
+        p_report(info);
+    }
+
+    static void _console_warn(const v8::FunctionCallbackInfo<v8::Value>& info)
+    {
+        _forward_console_call(info, info.GetIsolate()->GetCurrentContext(), _print<internal::ELogSeverity::Warning>);
+    }
+
+    static void _console_error(const v8::FunctionCallbackInfo<v8::Value>& info)
+    {
+        _forward_console_call(info, info.GetIsolate()->GetCurrentContext(), _print<internal::ELogSeverity::Error>);
+    }
+
     void Essentials::register_(v8::Isolate* isolate, const v8::Local<v8::Context>& context, const v8::Local<v8::Object>& self)
     {
 
-        // minimal console functions support
+        // console：node 自带完整的 console（对象展开、格式化占位符、DevTools 上报、
+        // console.time 这些全都自带），拿得到就直接用它的，GodotJS 不再自己实现一份。
+        // 包一层只是把 warn/error 同时送到 Godot 的警告/错误通道。没有 node 环境可用时
+        // （Shadow）仍旧装下面这份最小实现。
+        v8::Local<v8::Value> inherited_console;
+        if (self->Get(context, impl::Helper::new_string_ascii(isolate, "console")).ToLocal(&inherited_console) &&
+            inherited_console->IsObject())
         {
+            const v8::Local<v8::Object> console_obj = inherited_console.As<v8::Object>();
+
+            struct ConsoleForward
+            {
+                const char* name;
+                v8::FunctionCallback wrapper;
+            };
+            const ConsoleForward forwards[] = { { "warn", _console_warn }, { "error", _console_error } };
+
+            for (const ConsoleForward& item : forwards)
+            {
+                v8::Local<v8::Value> original;
+                if (!console_obj->Get(context, impl::Helper::new_string_ascii(isolate, item.name)).ToLocal(&original) ||
+                    !original->IsFunction())
+                {
+                    continue;
+                }
+
+                v8::Local<v8::Function> forwarder;
+                if (v8::Function::New(context, item.wrapper, original).ToLocal(&forwarder))
+                {
+                    console_obj->Set(context, impl::Helper::new_string_ascii(isolate, item.name), forwarder).Check();
+                }
+            }
+        }
+        else
+        {
+            // minimal console functions support
             v8::Local<v8::Object> console_obj = v8::Object::New(isolate);
 
             self->Set(context, impl::Helper::new_string_ascii(isolate, "console"), console_obj).Check();
