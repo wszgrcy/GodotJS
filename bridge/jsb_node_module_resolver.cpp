@@ -39,8 +39,10 @@ namespace jsb
         }
     }
 
-    bool NodeModuleResolver::get_source_info(const String& p_module_id, ModuleSourceInfo& r_source_info)
+    bool NodeModuleResolver::get_source_info(Environment* p_env, const String& p_referrer, const String& p_module_id, ModuleSourceInfo& r_source_info)
     {
+        jsb_unused(p_env);
+        jsb_unused(p_referrer);
         // 只认前缀的那一份不收 `fs`、`os` 这类名字，把它们留给排在后面的那份，
         // 以便项目里同名的文件/包能先命中。
         if (prefix_only_ && !p_module_id.begins_with("node:"))

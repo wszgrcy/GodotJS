@@ -159,7 +159,7 @@ Godot 主循环（每帧）Main::iteration()
    :499  NodeModuleResolver(prefix_only = true)   只接 "node:xxx"
    :504  NativeESMModuleResolver()                JSB_NATIVE_ESM && JSB_WITH_V8
    :509    install_host_callbacks()               给 V8 装动态 import 回调
-   :512  DefaultModuleResolver()                  搜索路径：构建产物目录 / res:// / res://node_modules
+   :512  DefaultModuleResolver()                  文件模块；说明符在哪由加载钩子那段脚本判
    :520  NodeModuleResolver()                     裸名 "fs"、"@scope/pkg"
 ```
 
@@ -167,8 +167,8 @@ Godot 主循环（每帧）Main::iteration()
 |---|---|---|---|
 | `bridge/jsb_environment.cpp:499` | 第一层：只处理 `node:` 前缀，直接交给 Node 的内置模块表 | 每次 require/import | 前缀过滤写坏 → 所有 `node:fs` 变成"找不到模块" |
 | `bridge/jsb_node_module_resolver.cpp:23`、`:46`、`:57`、`:70`、`:74`、`:80` | 内置模块：`kBuiltins` 44 个裸名白名单 + `node:` 前缀（`:46`）；真实加载动作是调 Node 原生 `require`（`impl::Node::get_require` → `node_require->Call`）。Shadow 环境没有 `node::Environment`，返回 `null` 并提示"只在主环境可用" | require 内置模块 | `kBuiltins` 与 V8 版本对不上 → 裸名 require 掉到文件解析层，变成找不到模块 |
-| `bridge/jsb_environment.cpp:512`、`:515`；`bridge/jsb_module_resolver.cpp:438`、`:454`、`:482`、`:518`、`:274`、`:303`、`:315`、`:330` | 文件解析（注释自称"simplified implementation of the Node.js module resolution"）：搜索路径 → 目录里的 `index.js` → `package.json` 的 `main` | require 相对/裸路径 | 路径解析顺序变了 → 同名模块被错的先命中 |
-| `bridge/jsb_module_resolver.cpp:112`、`:120`、`:128`、`:136` | 一个 `.js` 请求会依次探测 `.js` → `.cjs` → `.mjs` → `.json` | 每个模块请求 | 探测顺序变了 → `.mjs` 的包在引擎里被判成 CommonJS，加载直接失败（`.mjs`/`.js` 判定差异见 `internal/jsb_path_util.cpp:99`、`:102`、`:115`、`:117`） |
+| `bridge/jsb_module_resolver.cpp`（`DefaultModuleResolver::get_source_info`）；`bridge/jsb_node_module_hooks.cpp`（内嵌脚本 `jsb.node.module.find`） | 文件解析：哪些说明符是哪个文件、算哪种模块格式，全工程只有 `jsb.node.module.find` 这一份判定（后缀试探、node_modules 逐层往上、`package.json` 的 `exports`/`main`/`imports`/`type` 都在它里面）；C++ 侧只把结果递进解析器链 | require 相对/裸路径、静态 import、动态 import | 查找顺序或 `exports` 子集解变了 → 同名模块被错的先命中，或者包里某个子路径突然解不到 |
+| `bridge/jsb_node_module_hooks.cpp`（内嵌脚本里的 `EXT_BY_REQUEST`） | 一个 `.js` 请求会依次探测 `.js` → `.cjs` → `.mjs` → `.json`（`.ts` 请求同理探 `.ts` → `.cts` → `.mts` → `.json`） | 每个模块请求 | 探测顺序变了 → `.mjs` 的包在引擎里被判成 CommonJS，加载直接失败（`.mjs`/`.js` 判定差异见 `internal/jsb_path_util.cpp`） |
 | `bridge/jsb_environment.cpp:504`、`:509`；`bridge/jsb_native_esm_resolver.cpp:164`、`:172`、`:182`、`:206`、`:209`、`:220` | 原生 ESM 解析器：只有 `.mjs` 走这条路（或最近的 `package.json` 写着 `"type": "module"`）；`:209` 特意跳过项目根的 `package.json`（GodotJS 自己是 CommonJS） | 每次 ESM import | 判定错 → `.js` 里写 `import` 时要么报"无法在 CommonJS 里使用"，要么包语义整体错 |
 | `bridge/jsb_native_esm_resolver.cpp:591`、`:594`、`:597`、`:486`、`:497`、`:514` | 给 V8 装动态 `import()` 回调，**连"带 phase"的那个变体一起装**：Node 引导时自己装过带 phase 的回调，V8 两个都装了的时候只走新的那个（连普通 `import()` 也算），只装旧的就变成"没提供动态 import 回调"。`:514` 只接受 `kEvaluation` 阶段 | 环境初始化 | 少装一个 → `await import()` 直接失败（`5f5a8d8` 修的就是这个） |
 | `bridge/jsb_native_esm_resolver.cpp:87`、`:368`、`:392`、`:414`、`:425`、`:556` | 编译模块、检查顶层 await、V8 回调里禁止同步加载、ESM→CommonJS 桥接模块、`import.meta` | import 时 | 顶层 await 检测被去掉 → 表现是 `unhandled rejection: top-level await is not available`（不是明确报错） |

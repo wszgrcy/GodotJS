@@ -511,29 +511,19 @@ namespace jsb
         this->add_module_resolver<NodeModuleResolver>(/* p_prefix_only = */ true);
 #endif
 
-#if JSB_WITH_NODE
-        // 排在第一个：ES 模块文件（`.mjs` 这些）由它转给 Node 的加载器，其余扩展名仍然走下面的 CommonJS 解析器。
-        if (node_module_hooks_ready_)
-        {
-            this->add_module_resolver<jsb::NodeESMModuleResolver>()
-                .add_search_path(jsb::internal::Settings::get_jsb_out_res_path())
-                .add_search_path("res://")
-                .add_search_path("res://node_modules")
-            ;
-            // 脚本（不是 ES 模块）里写的 `import(...)`：node 给脚本准备的回调认不了 GodotJS 的脚本，自己登记一份
-            install_node_esm_dynamic_import(this);
-        }
-#endif
-
-        jsb::DefaultModuleResolver& resolver = this->add_module_resolver<jsb::DefaultModuleResolver>()
-            .add_search_path(jsb::internal::Settings::get_jsb_out_res_path()) // default path of js source (results of compiled ts, at '.godot/GodotJS' by default)
-            .add_search_path("res://") // use the root directory as custom lib path by default
-            .add_search_path("res://node_modules") // so far, it's the only supported path for node_modules in GodotJS
-        ;
+        // 文件类的模块都走这一个解析器：说明符怎么找成文件、按哪种格式读在加载钩子里判（见
+        // bridge/jsb_node_module_hooks.cpp），ES 模块 CommonJS 的分工在 DefaultModuleResolver::load 里分。
+        this->add_module_resolver<jsb::DefaultModuleResolver>();
 
 #if JSB_WITH_NODE
         // 最后才轮到不带前缀的内置模块名（fs / os）：项目里同名文件/包先命中。
         this->add_module_resolver<NodeModuleResolver>();
+
+        if (node_module_hooks_ready_)
+        {
+            // 脚本（不是 ES 模块）里写的 `import(...)`：node 给脚本准备的回调认不了 GodotJS 的脚本，自己登记一份
+            install_node_esm_dynamic_import(this);
+        }
 #endif
 
         // load internal scripts (jsb.core, jsb.editor.main, jsb.editor.codegen)
@@ -1179,7 +1169,6 @@ namespace jsb
         // try resolve the module id
         String normalized_id;
         const bool is_relative_module_id = p_module_id.begins_with("./") || p_module_id.begins_with("../");
-        const bool is_absolute_module_id = internal::PathUtil::is_absolute_path(p_module_id);
         if (is_relative_module_id)
         {
             const String combined_id = internal::PathUtil::combine(internal::PathUtil::dirname(p_parent_id), p_module_id);
@@ -1195,54 +1184,10 @@ namespace jsb
         }
 
         // init source module
+        // 说明符怎么找成文件（相对路径、node_modules、package.json、搜索路径）全部在加载钩子那边判，
+        // 这里只递引用方和说明符
         ModuleSourceInfo source_info;
-        IModuleResolver* resolver = nullptr;
-
-        // Resolve bare specifiers against parent-relative node_modules chains first.
-        // This mirrors Node-like lookup and supports non-hoisted pnpm/yarn layouts.
-        // `node:` 开头的是 Node 自带模块，res:// 下那一串 node_modules 自始至终不可能命中，跳过。
-        if (!is_relative_module_id && !is_absolute_module_id && !p_module_id.begins_with("node:") && p_parent_id.begins_with("res://"))
-        {
-            auto get_parent_lookup_dir = [](const String& p_dir) -> String
-            {
-                if (p_dir == "res://")
-                {
-                    return String();
-                }
-                const String parent_dir = internal::PathUtil::dirname(p_dir);
-                if (parent_dir == "res:/")
-                {
-                    return String("res://");
-                }
-                return parent_dir;
-            };
-
-            for (String lookup_dir = internal::PathUtil::dirname(p_parent_id); !lookup_dir.is_empty(); lookup_dir = get_parent_lookup_dir(lookup_dir))
-            {
-                if (!lookup_dir.begins_with("res://"))
-                {
-                    break;
-                }
-
-                String candidate_id;
-                if (internal::PathUtil::extract(internal::PathUtil::combine(lookup_dir, "node_modules", normalized_id), candidate_id) != OK || candidate_id.is_empty())
-                {
-                    continue;
-                }
-
-                if ((resolver = this->find_module_resolver(candidate_id, source_info)))
-                {
-                    normalized_id = candidate_id;
-                    break;
-                }
-            }
-
-        }
-
-        if (!resolver)
-        {
-            resolver = this->find_module_resolver(normalized_id, source_info);
-        }
+        IModuleResolver* resolver = this->find_module_resolver(this, p_parent_id, normalized_id, source_info);
 
         if (resolver)
         {

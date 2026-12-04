@@ -11,11 +11,6 @@
 namespace jsb {
 
     namespace {
-        bool path_has_extension(const String &p_path, const char *p_ext)
-        {
-            return p_path.get_extension().to_lower() == String(p_ext);
-        }
-
         /** 读对象上的一个属性，读不到就返回空 */
         v8::Local<v8::Value> read_field(v8::Isolate *isolate, v8::Local<v8::Context> context, v8::Local<v8::Object> p_object, const char *p_field)
         {
@@ -38,41 +33,6 @@ namespace jsb {
             return holder.As<v8::Object>();
         }
 
-        /**
-         * 从文件所在目录往上找第一份 package.json，看它有没有把包声明成 ES 模块。
-         *
-         * 跟着 Node 的两条规矩：最近的一份说了算；走到 `res://` / `user://` 这一层就停
-         * （协议根目录那份 package.json 说的是仓库自己的模块格式，不是这些资源的）。
-         */
-        bool package_boundary_declares_esm(const String &p_source_path)
-        {
-            const int protocol_end = p_source_path.find("://");
-            const int protocol_root_length = protocol_end >= 0 ? protocol_end + 3 : 0;
-
-            for (String dir = internal::PathUtil::dirname(p_source_path); dir.length() > protocol_root_length;) {
-                const String package_json_path = internal::PathUtil::combine(dir, "package.json");
-                if (FileAccess::exists(package_json_path)) {
-                    const Ref<FileAccess> file = FileAccess::open(package_json_path, FileAccess::READ);
-                    if (file.is_null()) {
-                        return false;
-                    }
-                    const Ref<JSON> json = memnew(JSON);
-                    if (json->parse(file->get_as_utf8_string()) != OK) {
-                        JSB_LOG(Error, "GodotJS: cannot parse %s", package_json_path);
-                        return false;
-                    }
-                    const Dictionary package_json = json->get_data();
-                    return package_json.has("type") && package_json["type"] == "module";
-                }
-
-                const String parent = internal::PathUtil::dirname(dir);
-                if (parent == dir) {
-                    break;
-                }
-                dir = parent;
-            }
-            return false;
-        }
 
         // 脚本里写的 `import(...)` 落到这里；ES 模块里写的 import() 也由这份回调负责（V8 只用 isolate 上这一份）。
         v8::MaybeLocal<v8::Promise> dynamic_import(v8::Local<v8::Context> p_context, v8::Local<v8::Value> p_resource_name, v8::Local<v8::String> p_specifier)
@@ -161,20 +121,6 @@ namespace jsb {
         }
     } // namespace
 
-    bool is_node_esm_source_path(const String &p_path)
-    {
-        if (p_path.is_empty()) {
-            return false;
-        }
-
-        if (path_has_extension(p_path, JSB_MODULE_EXT) || path_has_extension(p_path, "mts") || path_has_extension(p_path, "cts")) {
-            return true;
-        }
-
-        // `.js` 走哪种格式由包自带的 package.json 决定；`.ts` 已由 weaver 编成 CommonJS 的 `.js`
-        return path_has_extension(p_path, JSB_JAVASCRIPT_EXT) && package_boundary_declares_esm(p_path);
-    }
-
     void install_node_esm_dynamic_import(Environment *p_env)
     {
         v8::Isolate *isolate = p_env->get_isolate();
@@ -184,23 +130,8 @@ namespace jsb {
         isolate->SetHostImportModuleWithPhaseDynamicallyCallback(&host_import_module_with_phase_dynamically);
     }
 
-    bool NodeESMModuleResolver::get_source_info(const String &p_module_id, ModuleSourceInfo &r_source_info)
+    bool load_es_module_via_node(Environment *p_env, const String &p_asset_path, JavaScriptModule &p_module)
     {
-        ModuleSourceInfo info;
-        // 搜索路径沿用 DefaultModuleResolver 的，只是把结果限制在 ES 模块文件
-        if (!DefaultModuleResolver::get_source_info(p_module_id, info) || !is_node_esm_source_path(info.source_filepath)) {
-            return false;
-        }
-
-        r_source_info = info;
-        return true;
-    }
-
-    bool NodeESMModuleResolver::load(Environment *p_env, const String &p_asset_path, JavaScriptModule &p_module, bool p_defer_esm_evaluation)
-    {
-        // Node 的加载器把整个依赖图一次求值完，没有「先编译、稍后再求值」这一档
-        jsb_unused(p_defer_esm_evaluation);
-
         v8::Isolate *isolate = p_env->get_isolate();
         const v8::Local<v8::Context> context = isolate->GetCurrentContext();
 
@@ -215,13 +146,13 @@ namespace jsb {
             return false;
         }
 
-        // module.filename / module.path 由这里负责填（DefaultModuleResolver 也是这么做的）
+        // module.filename / module.path 由这里负责填（CommonJS 那条路是 load_from_evaluator 填的）
         v8::Local<v8::Object> module_obj = p_module.module.Get(isolate);
         module_obj->Set(context, jsb_name(p_env, filename), impl::Helper::new_string(isolate, p_asset_path)).Check();
         module_obj->Set(context, jsb_name(p_env, path), impl::Helper::new_string(isolate, internal::PathUtil::dirname(p_asset_path))).Check();
 
-        // Node 那边只认资源路径；脚本的模块 id 可能是 globalize 之后的磁盘路径（相对路径的
-        // 引用方就是这种），先换回资源路径再递过去。
+        // 递说明符给 Node 之前先换回资源路径：模块 id 只能是资源路径这一套，
+        // 同一个文件从 CJS 还是从 Node 的图里进来，都得是同一个 id
         const String asset_path = ProjectSettings::get_singleton()->localize_path(p_asset_path);
 
         v8::Local<v8::Value> specifier = impl::Helper::new_string(isolate, asset_path);

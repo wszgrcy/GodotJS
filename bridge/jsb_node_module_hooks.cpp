@@ -10,20 +10,15 @@ namespace jsb
 {
     namespace
     {
-        // Node 的模块加载钩子。整个文件只干一件事：Node 的加载器碰到 res:// / user:// 的资源时，
-        // 把「路径 ↔ 地址」的换算和取源码这两件事接上 Godot，模块格式、相对路径、循环依赖、
-        // 类型剥离等等全部由 Node 自己处理。
+        // 说明符 → 文件位置的映射。全工程只有这一份，引擎的 require、Node 的加载钩子、动态 import
+        // 都问它，三方才不会把同一个说明符算成不同文件。
         //
-        // 取源码用 FileAccess 而不是 Node 自己的文件系统：导出后的资源打进 pck 包，Node 看不见。
-        // 但路径换算仍然用磁盘路径的形态（见下面的 protocolRoots），因为 Node 只会拿 file:// 地址
-        // 去拼相对路径、找 node_modules，换成别的协议名它在半路就会把地址算错。
-        constexpr char kLoaderHooksSource[] = R"JS(
+        // 为什么要单独一段：资源在 pck / 虚拟路径里，Node 的 `fs` 看不见，「这个说明符是哪个文件」
+        // 只能由这里回答。而 Shadow 环境（编辑器后台读脚本类名用的那份）没有 node 环境，
+        // 这段不能碰 node 的东西，才两边都能用。
+        constexpr char kModuleMapSource[] = R"JS(
 (() => {
-	const nodeModule = process.getBuiltinModule("node:module");
-	const urlModule = process.getBuiltinModule("node:url");
-	const nativePath = process.getBuiltinModule("node:path");
-	// 资源路径里的分隔符固定是 "/"（跟 res:// 的写法一致），跟操作系统无关
-	const resourcePath = nativePath.posix;
+	const PROTOCOLS = ["res", "user"];
 
 	/** 资源路径的协议根（`res://` / `user://`）；磁盘路径就是根目录 `/` */
 	function protocolRoot(spec) {
@@ -31,10 +26,50 @@ namespace jsb
 		return protocolEnd >= 0 ? spec.slice(0, protocolEnd + 3) : "/";
 	}
 
-	/** 取资源路径的上一层；已经在 `res://` / `user://` 这一层就停在这层 */
-	function dirnameSpec(spec) {
+	/** 协议前缀之后的那一段（磁盘路径就是整个路径） */
+	function specTail(spec) {
 		const protocolEnd = spec.indexOf("://");
-		const root = protocolEnd >= 0 ? spec.slice(0, protocolEnd + 3) : "";
+		return protocolEnd >= 0 ? spec.slice(protocolEnd + 3) : spec;
+	}
+
+	/**
+	 * 去掉路径里的 `.` 与 `..`，以及重复的斜杠。
+	 *
+	 * 资源路径里的分隔符固定是 "/"（跟 res:// 的写法一致），跟操作系统无关，
+	 * 所以这里自己算，不用 node 的 path（Shadow 环境里没有 node）。
+	 */
+	function normalizePath(path) {
+		const protocolEnd = path.indexOf("://");
+		let head = "";
+		let body = path;
+		if (protocolEnd >= 0) {
+			head = path.slice(0, protocolEnd + 3);
+			body = path.slice(protocolEnd + 3);
+		} else if (path.startsWith("/")) {
+			head = "/";
+			body = path.slice(1);
+		}
+		const kept = [];
+		for (const part of body.split("/")) {
+			if (part === "" || part === ".") {
+				continue;
+			}
+			if (part === "..") {
+				if (kept.length > 0 && kept[kept.length - 1] !== "..") {
+					kept.pop();
+				} else if (head === "") {
+					kept.push("..");
+				}
+				continue;
+			}
+			kept.push(part);
+		}
+		return head + kept.join("/");
+	}
+
+	/** 取上一层；已经在 `res://` / `user://` 这一层就停在这层 */
+	function dirnameSpec(spec) {
+		const root = protocolRoot(spec);
 		const cut = spec.lastIndexOf("/");
 		if (cut < 0) {
 			return spec;
@@ -46,14 +81,411 @@ namespace jsb
 		return head.length < root.length ? root : head;
 	}
 
-	/** 把 `res://` / `user://` 这类协议前缀拼回一个路径上 */
+	/** 拼路径并化简（`res://a/b` + `../c` → `res://a/c`） */
 	function joinSpec(base, ...parts) {
-		const protocolEnd = base.indexOf("://");
-		if (protocolEnd < 0) {
-			return resourcePath.join(base, ...parts);
-		}
-		return base.slice(0, protocolEnd + 3) + resourcePath.join(base.slice(protocolEnd + 3), ...parts);
+		return normalizePath([base, ...parts].filter((part) => part !== "" && part !== ".").join("/"));
 	}
+
+	function isAbsolutePath(spec) {
+		return spec.startsWith("/") || spec.indexOf("://") > 0;
+	}
+
+	// `godot` 模块要晚一点取：钩子是环境刚建好时装的，那时候 GodotJS 的 typeloader 还没就绪，
+	// 当时就去 require("godot") 会直接撞上引擎报错。真正读模块的时候已经在加载脚本了，那时才拿得到。
+	// 这里显式写 globalThis.require：Node 会往 CommonJS 模块里塞一个自己的 require，写裸名会被它盖掉。
+	let fileAccess = null;
+	function godotFileAccess() {
+		if (fileAccess === null) {
+			fileAccess = globalThis.require("godot").FileAccess;
+		}
+		return fileAccess;
+	}
+
+	function fileExists(spec) {
+		return spec ? godotFileAccess().file_exists(spec) : false;
+	}
+
+	const jsonCache = new Map();
+	/** 读一份 JSON；读不到或者写坏了都返回 null */
+	function readJSON(path) {
+		if (jsonCache.has(path)) {
+			return jsonCache.get(path);
+		}
+		let parsed = null;
+		if (fileExists(path)) {
+			try {
+				parsed = JSON.parse(String(godotFileAccess().get_file_as_string(path)));
+			} catch {
+				parsed = null;
+			}
+		}
+		jsonCache.set(path, parsed);
+		return parsed;
+	}
+
+	// ---- 说明符 → 文件 ----
+	//
+	// 查找规则照 Node 的 CommonJS 解析走：先按文件（原样 → 补后缀），再按目录（package.json
+	// 声明的入口 → index.*）；包名一律走 node_modules（从引用方所在目录一层层往上，到协议根为止），
+	// 路径形式一律相对引用方。后缀里没有 .ts：无后缀说明符仍然只认编译产物，跟以前一致。
+
+	const MODULE_EXTENSIONS = [".js", ".cjs", ".mjs", ".json"];
+	const PACKAGE_EXPORTS_CONDITIONS = ["require", "default"];
+
+	/** 一个路径指哪个文件：原样 → 补上常见后缀 */
+	function probeFile(path) {
+		if (fileExists(path)) {
+			return path;
+		}
+		for (const extension of MODULE_EXTENSIONS) {
+			if (fileExists(path + extension)) {
+				return path + extension;
+			}
+		}
+		return null;
+	}
+
+	/** 目录里的 `index.*` */
+	function probeIndex(dir) {
+		for (const extension of MODULE_EXTENSIONS) {
+			const index = joinSpec(dir, "index" + extension);
+			if (fileExists(index)) {
+				return index;
+			}
+		}
+		return null;
+	}
+
+	/** 只认包内路径（`./lib/x.js`）；协议形式的路径没有实例在用，认不出来就交给别的写法去猜 */
+	function exportsTarget(value, subpath, wildcard) {
+		if (typeof value === "string") {
+			if (!value.startsWith("./")) {
+				return null;
+			}
+			return wildcard ? value.replace("*", subpath) : value + subpath;
+		}
+		if (Array.isArray(value)) {
+			for (const alternative of value) {
+				const hit = exportsTarget(alternative, subpath, wildcard);
+				if (hit !== null) {
+					return hit;
+				}
+				// null 是包作者明确写了「这条路不给用」，后面的候选和 default 都不必再试
+				if (alternative === null) {
+					return null;
+				}
+			}
+			return null;
+		}
+		if (value === null || typeof value !== "object") {
+			return null;
+		}
+		for (const condition of PACKAGE_EXPORTS_CONDITIONS) {
+			if (!(condition in value)) {
+				continue;
+			}
+			const hit = exportsTarget(value[condition], subpath, wildcard);
+			if (hit !== null || value[condition] === null) {
+				return hit;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * 包声明的对外入口（package.json 的 exports，没写 exports 就按 main 算一份等价写法）。
+	 * 两样都没声明返回 null，调用方退回 index.*。
+	 */
+	function packageExports(packageJson) {
+		if (packageJson.exports !== undefined && packageJson.exports !== null) {
+			const exports = packageJson.exports;
+			if (typeof exports === "string" || Array.isArray(exports)) {
+				// 简写：整个包就对应这一份文件
+				return { ".": exports };
+			}
+			if (typeof exports !== "object") {
+				return null;
+			}
+			const keys = Object.keys(exports);
+			if (keys.length === 0) {
+				return null;
+			}
+			// 更老的简写：整张表直接就是条件表（`{ "require": ..., "import": ... }`）
+			return keys[0].startsWith(".") ? exports : { ".": exports };
+		}
+		if (typeof packageJson.main === "string" && packageJson.main !== "") {
+			const main = packageJson.main.startsWith(".") ? packageJson.main : "./" + packageJson.main;
+			// main 的等价 exports 写法：包根对应 main，包内子路径原样接在后面
+			return { ".": main, "./": "./" };
+		}
+		return null;
+	}
+
+	/** 最长匹配的 exports 键（键里带 `*` 的就是包内子路径的模板） */
+	function exportsKey(exports, lookup) {
+		let best = null;
+		for (const key of Object.keys(exports)) {
+			const wildcard = key.indexOf("*");
+			const prefix = wildcard >= 0 ? key.slice(0, wildcard) : key;
+			if (!lookup.startsWith(prefix) || !(prefix.endsWith("/") || prefix === lookup)) {
+				continue;
+			}
+			if (best === null || prefix.length > best.prefix.length) {
+				best = { prefix, key, subpath: lookup.slice(prefix.length), wildcard: wildcard >= 0 };
+			}
+		}
+		return best;
+	}
+
+	/** 包目录（dir）声明的入口里，包内子路径（`.` 或 `./sub/x.js`）指的是哪个文件 */
+	function probePackage(dir, subpath) {
+		const packageJson = readJSON(joinSpec(dir, "package.json"));
+		if (packageJson === null) {
+			return null;
+		}
+		const exports = packageExports(packageJson);
+		if (exports === null) {
+			return null;
+		}
+		const match = exportsKey(exports, subpath);
+		if (match === null) {
+			return null;
+		}
+		const relative = exportsTarget(exports[match.key], match.subpath, match.wildcard);
+		return relative === null ? null : probeFile(joinSpec(dir, relative));
+	}
+
+	/** 目录形式：package.json 声明的入口，再 `index.*` */
+	function probeDirectory(path) {
+		return probePackage(path, ".") ?? probeIndex(path);
+	}
+
+	/** 一个路径指的是哪个文件：先按文件（原样、补后缀），再按目录 */
+	function probePath(path) {
+		return probeFile(path) ?? probeDirectory(path);
+	}
+
+	/** 包名形式的说明符拆成包目录（`@scope/pkg` 或 `pkg`）和包内子路径 */
+	function splitPackage(specifier) {
+		const parts = specifier.split("/");
+		const scoped = parts[0].startsWith("@") && parts.length > 1;
+		const packageSegments = scoped ? 2 : 1;
+		return { packagePath: parts.slice(0, packageSegments).join("/"), subpath: parts.slice(packageSegments).join("/") || "." };
+	}
+
+	/** 在一个 node_modules 或搜索路径里找裸说明符 */
+	function probeInRoot(root, specifier) {
+		const { packagePath, subpath } = splitPackage(specifier);
+		const target = joinSpec(root, packagePath);
+		if (subpath !== ".") {
+			return probePackage(target, subpath) ?? probePath(joinSpec(target, subpath));
+		}
+		// 搜索路径底下也可能直接放着一个文件（`tests/test-status.js` 这类），不只有包
+		return probeDirectory(target) ?? probeFile(target);
+	}
+
+	/** 引用方往上到协议根的 node_modules 链（跟 Node 同一条规则） */
+	function nodeModulesChain(parentSpec) {
+		const chain = [];
+		const root = protocolRoot(parentSpec);
+		for (let dir = dirnameSpec(parentSpec); ; dir = dirnameSpec(dir)) {
+			chain.push(joinSpec(dir, "node_modules"));
+			if (dir === root || dirnameSpec(dir) === dir) {
+				break;
+			}
+		}
+		return chain;
+	}
+
+	// 引擎的模块搜索路径（TypeScript 编译产物目录、工程根、res://node_modules）：
+	// 只有 C++ 那边知道全貌，装这段脚本之前挂在 globalThis 上。
+	const SEARCH_ROOTS = globalThis.__jsbModuleSearchPaths ?? [];
+
+	/**
+	 * 从引擎的搜索路径起算的裸说明符，比如 `"libs/lib-probe"`、`"tests/test-status.js"`、
+	 * `"papaparse"`（装在 `res://node_modules` 下时）。
+	 *
+	 * 顺序跟搜索路径的次序一致（编译产物目录在前）：同一个说明符在编译产物和源码里都有时，
+	 * 要用编好的那一份。
+	 */
+	function probeSearchRoots(parentSpec, specifier) {
+		const parentRoot = protocolRoot(parentSpec);
+		const roots = SEARCH_ROOTS.slice();
+		if (!roots.includes(parentRoot)) {
+			// 引用方用的协议不在搜索路径里（user:// 这类），补上它自己那份
+			roots.push(parentRoot);
+		}
+		for (const searchRoot of roots) {
+			if (protocolRoot(searchRoot) !== parentRoot) {
+				continue;
+			}
+			const hit = probeInRoot(searchRoot, specifier);
+			if (hit !== null) {
+				return hit;
+			}
+		}
+		return null;
+	}
+
+	/** 裸说明符（papaparse、@scope/pkg/sub、libs/lib-probe） */
+	function probeBare(parentSpec, specifier) {
+		for (const modules of nodeModulesChain(parentSpec)) {
+			const hit = probeInRoot(modules, specifier);
+			if (hit !== null) {
+				return hit;
+			}
+		}
+		return probeSearchRoots(parentSpec, specifier);
+	}
+
+	/**
+	 * 把说明符找成一个真实存在的文件（资源路径或者磁盘绝对路径），找不到返回 null。
+	 */
+	function findTarget(parentSpec, specifier) {
+		// Node 把上一次解析出来的地址再递回来（补后缀、依赖图里的二次解析）
+		const asSpec = moduleApi.urlToSpec === null ? null : moduleApi.urlToSpec(specifier);
+		if (asSpec !== null) {
+			return probePath(asSpec);
+		}
+		// 写明了 res:// / user:// 的说明符就是绝对资源路径
+		if (specProtocol(specifier) !== null) {
+			return probePath(specifier);
+		}
+		if (isAbsolutePath(specifier)) {
+			return probePath(specifier);
+		}
+		if (specifier.startsWith("./") || specifier.startsWith("../")) {
+			return probePath(joinSpec(dirnameSpec(parentSpec), specifier));
+		}
+		return probeBare(parentSpec, specifier);
+	}
+
+	function specProtocol(specifier) {
+		const end = specifier.indexOf("://");
+		if (end <= 0) {
+			return null;
+		}
+		const protocol = specifier.slice(0, end);
+		return PROTOCOLS.includes(protocol) ? protocol : null;
+	}
+
+	// ---- 模块格式 ----
+	//
+	// 源码交给谁读都得先把格式说明白（Node 的加载钩子漏了格式会直接报 ERR_UNKNOWN_MODULE_FORMAT）。
+	// 扩展名能定下来就按扩展名；`.js` 这类两种格式都可能的，看包自带的 package.json 怎么说。
+	// 类型剥离只剥不转译，所以 enum / namespace 这类要转译的写法会由 Node 直接报错，这里不兜。
+	const FORMATS = {
+		".ts": "module-typescript",
+		".mts": "module-typescript",
+		".cts": "commonjs-typescript",
+		".mjs": "module",
+		".cjs": "commonjs",
+		".json": "json",
+	};
+
+	/**
+	 * 管这个文件的 package.json（文件所在目录往上第一份），没有返回 null。
+	 *
+	 * 走到 `res://` / `user://` 这一层就停：协议根目录那份 package.json 说的是仓库自己的模块格式，
+	 * 不是这些资源的（Node 换算路径时同样走不出这套文件系统的根）。
+	 * 这一条只能自己判：package.json 在 pck 里，Node 读 package.json 用的是它自己的文件系统。
+	 */
+	function packageJsonOf(filePath) {
+		const rootEnd = filePath.indexOf("://") + 3;
+		for (let dir = dirnameSpec(filePath); dir.length > rootEnd; dir = dirnameSpec(dir)) {
+			const path = joinSpec(dir, "package.json");
+			if (fileExists(path)) {
+				return path;
+			}
+		}
+		return null;
+	}
+
+	/** 这个文件按哪种格式读：扩展名 → 包声明的 type → 兜底 commonjs */
+	function formatOf(spec, packageJsonPath) {
+		const dot = spec.lastIndexOf(".");
+		const format = dot > 0 ? FORMATS[spec.slice(dot)] : undefined;
+		if (format !== undefined) {
+			return format;
+		}
+		if (dot <= 0 || spec.endsWith(".js")) {
+			const packageJson = packageJsonPath === null ? null : readJSON(packageJsonPath);
+			return packageJson !== null && packageJson.type === "module" ? "module" : "commonjs";
+		}
+		return "commonjs";
+	}
+
+	function isESModuleFormat(format) {
+		return format === "module" || format === "module-typescript";
+	}
+
+	/** 引擎自带的模块名：它们不靠文件，走引擎的 require */
+	const ENGINE_MODULE_NAMES = ["godot", "godot-jsb"];
+
+	function isEngineModule(specifier) {
+		return ENGINE_MODULE_NAMES.includes(specifier) || specifier.startsWith("node:");
+	}
+
+	/**
+	 * 说明符 → 文件位置、模块格式，以及管这个文件的 package.json；没找到返回 null。
+	 */
+	function findEntry(parentSpec, specifier) {
+		if (isEngineModule(specifier)) {
+			return null;
+		}
+		const target = findTarget(parentSpec, specifier);
+		if (target === null) {
+			return null;
+		}
+		const packageJson = packageJsonOf(target);
+		return { specifier: target, format: formatOf(target, packageJson), package: packageJson };
+	}
+
+	const moduleApi = {
+		/**
+		 * @param specifier 说明符（相对说明符可以由调用方先拼成绝对资源路径）
+		 * @param referrer  引用方的资源路径；加载钩子那边可能递进来 file:// 地址，靠 urlToSpec 换算
+		 * @returns 命中的文件、格式、管它的 package.json；没命中返回 null
+		 */
+		find(specifier, referrer) {
+			return findEntry(referrer, specifier);
+		},
+		/** 这个文件按哪种格式读；文件不存在时返回 null */
+		format(spec) {
+			if (!fileExists(spec)) {
+				return null;
+			}
+			return formatOf(spec, packageJsonOf(spec));
+		},
+		isESModule(format) {
+			return isESModuleFormat(format);
+		},
+		// 地址换算要用的东西只有加载钩子那段有（要 node:url），装好之前先当没有
+		urlToSpec: null,
+		specProtocol,
+		specTail,
+	};
+
+	(globalThis.jsb ??= {}).node ??= {};
+	globalThis.jsb.node.module = moduleApi;
+
+	return moduleApi;
+})();
+)JS";
+
+        // Node 的模块加载钩子。把 res:// / user:// 的文件接到 Node 的加载器上：路径换算、取源码由这里
+        // 供，模块格式在解析时一并说明，循环依赖、类型剥离等等全部由 Node 自己处理。
+        //
+        // 取源码用 FileAccess 而不是 Node 自己的文件系统：导出后的资源打进 pck 包，Node 看不见。
+        // 但路径换算仍然用磁盘路径的形态（见下面的 protocolRoots），因为 Node 只会拿 file:// 地址
+        // 去拼相对路径、找 node_modules，换成别的协议名它在半路就会把地址算错。
+        constexpr char kLoaderHooksSource[] = R"JS(
+(() => {
+	const nodeModule = process.getBuiltinModule("node:module");
+	const urlModule = process.getBuiltinModule("node:url");
+	const nativePath = process.getBuiltinModule("node:path");
+	const moduleMap = globalThis.jsb.node.module;
+	const { specProtocol, specTail } = moduleMap;
 
 	if (typeof nodeModule.registerHooks !== "function") {
 		throw new Error("this Node build does not provide module.registerHooks()");
@@ -62,17 +494,18 @@ namespace jsb
 	const PROTOCOLS = ["res", "user"];
 	// GodotJS 自己供的模块：Node 的加载器不认识这两个名字，用一层 CommonJS 外壳转给引擎的 require。
 	// 这里显式写 globalThis.require：Node 会往 CommonJS 模块里塞一个自己的 require，写裸名会被它盖掉。
-	const ENGINE_MODULE_NAMES = ["godot", "godot-jsb"];
 	const ENGINE_MODULE_PREFIX = "godotjs:engine/";
 
-	// `godot` 模块要晚一点取：钩子是环境刚建好时装的，那时候 GodotJS 的 typeloader 还没就绪，
-	// 当时就去 require("godot") 会直接撞上引擎报错。真正读模块的时候已经在加载脚本了，那时才拿得到。
 	let fileAccess = null;
 	function godotFileAccess() {
 		if (fileAccess === null) {
-			fileAccess = require("godot").FileAccess;
+			fileAccess = globalThis.require("godot").FileAccess;
 		}
 		return fileAccess;
+	}
+
+	function fileExists(spec) {
+		return spec ? godotFileAccess().file_exists(spec) : false;
 	}
 
 	// ---- res:// 与 file:// 地址的换算 ----
@@ -90,22 +523,13 @@ namespace jsb
 		return roots;
 	}
 
-	function specProtocol(specifier) {
-		const end = specifier.indexOf("://");
-		if (end <= 0) {
-			return null;
-		}
-		const protocol = specifier.slice(0, end);
-		return protocolRoots().some((entry) => entry.protocol === protocol) ? protocol : null;
-	}
-
 	function specToUrl(spec) {
 		const protocol = specProtocol(spec);
 		if (protocol === null) {
 			return null;
 		}
 		const root = protocolRoots().find((entry) => entry.protocol === protocol).root;
-		const parts = spec.slice(protocol.length + 3).split("/").filter((part) => part !== "" && part !== ".");
+		const parts = specTail(spec).split("/").filter((part) => part !== "" && part !== ".");
 		return urlModule.pathToFileURL(nativePath.normalize(nativePath.join(root, ...parts))).href;
 	}
 
@@ -127,158 +551,8 @@ namespace jsb
 		return null;
 	}
 
-	// ---- 在资源路径里找文件 ----
-	//
-	// 说明符可以不带扩展名，也不能指望磁盘上真有这些文件，所以查找规则得自己走一遍：
-	// 原样 -> 补扩展名 -> 目录的 package.json main / index。这组规则跟引擎原来的 CommonJS 解析保持一致：
-	// 静态 import 由这里找，动态 import 走 C++ 那套解析，两边猜的后缀不一样就会各自找到不同文件。
-	const MODULE_EXTENSIONS = [".js", ".cjs", ".mjs", ".json"];
-
-	function fileExists(spec) {
-		return godotFileAccess().file_exists(spec);
-	}
-
-	const packageCache = new Map();
-	function readPackage(dir) {
-		if (packageCache.has(dir)) {
-			return packageCache.get(dir);
-		}
-		let packageJson = null;
-		const text = fileExists(dir + "/package.json") ? String(godotFileAccess().get_file_as_string(dir + "/package.json")) : "";
-		if (text !== "") {
-			try {
-				packageJson = JSON.parse(text);
-			} catch {
-				packageJson = null;
-			}
-		}
-		packageCache.set(dir, packageJson);
-		return packageJson;
-	}
-
-	function probeModuleFile(base) {
-		if (fileExists(base)) {
-			return base;
-		}
-		for (const extension of MODULE_EXTENSIONS) {
-			if (fileExists(base + extension)) {
-				return base + extension;
-			}
-		}
-		const packageJson = readPackage(base);
-		if (packageJson && typeof packageJson.main === "string") {
-			const entry = probeModuleFile(joinSpec(base, packageJson.main));
-			if (entry !== null) {
-				return entry;
-			}
-		}
-		for (const extension of MODULE_EXTENSIONS) {
-			const index = joinSpec(base, "index" + extension);
-			if (fileExists(index)) {
-				return index;
-			}
-		}
-		return null;
-	}
-
-	/**
-	 * 在引擎的模块搜索路径里找裸说明符，比如 `"libs/lib-probe"`、`"tests/test-status.js"`。
-	 *
-	 * Node 只认 node_modules，引擎以前还允许从 TypeScript 编译产物目录和工程根目录起算，这条得留着。
-	 * 顺序跟引擎的搜索路径一致（产物目录在前）：动态 import 走的是 C++ 那套解析，两边顺序不一样时
-	 * 同一个说明符会各自解析到不同文件，静态与动态 import 就不是同一个模块了。
-	 */
-	function probeSearchRoots(parentSpec, specifier) {
-		const parentRoot = protocolRoot(parentSpec);
-		const roots = SEARCH_ROOTS.slice();
-		if (!roots.includes(parentRoot)) {
-			// 引用方用的协议不在搜索路径里（user:// 这类），补上它自己那份
-			roots.push(parentRoot);
-		}
-		for (const searchRoot of roots) {
-			if (protocolRoot(searchRoot) !== parentRoot) {
-				continue;
-			}
-			const hit = probeModuleFile(joinSpec(searchRoot, specifier));
-			if (hit !== null) {
-				return hit;
-			}
-		}
-		return null;
-	}
-
-	// 引擎的模块搜索路径，C++ 那边在装钩子之前挂在 globalThis 上（TS 编译产物目录只有那边知道）。
-	const SEARCH_ROOTS = globalThis.__jsbModuleSearchPaths ?? [];
-
-	// 包名形式的说明符（papaparse、@scope/pkg/sub）：从引用方所在目录一层层往上找 node_modules，
-	// 找到 res:// 这一层为止。跟引擎原来的 CommonJS 解析同一条规则。
-	function probeNodeModules(parentSpec, specifier) {
-		const root = protocolRoot(parentSpec);
-		for (let dir = dirnameSpec(parentSpec);;) {
-			const hit = probeModuleFile(joinSpec(dir, "node_modules", specifier));
-			if (hit !== null) {
-				return hit;
-			}
-			if (dir === root) {
-				return null;
-			}
-			const next = dirnameSpec(dir);
-			if (next === dir) {
-				return null;
-			}
-			dir = next;
-		}
-	}
-
-	// ---- 模块格式 ----
-	// 源码由钩子提供时格式必须写明白，漏了 Node 会报 ERR_UNKNOWN_MODULE_FORMAT（实测）。
-	// 扩展名能定下来就按扩展名；`.js` 这类两种格式都可能的，看包自带的 package.json 怎么说；
-	// 都认不出来的扩展名才用 Node 在解析阶段判出来的格式兜底。
-	// 类型剥离只剥不转译，所以 enum / namespace 这类要转译的写法会由 Node 直接报错，这里不兜。
-	const FORMATS = {
-		".ts": "module-typescript",
-		".mts": "module-typescript",
-		".cts": "commonjs-typescript",
-		".mjs": "module",
-		".cjs": "commonjs",
-		".json": "json",
-	};
-
-	// 从文件所在目录往上找第一份 package.json，它写了 "type": "module" 这个包才算 ES 模块。
-	// 走到 res:// / user:// 这一层就停：协议根目录那份 package.json 说的是仓库自己的模块格式，
-	// 不是这些资源的（Node 换算路径时同样走不出这套文件系统的根）。
-	function packageDeclaresEsm(filePath) {
-		const rootEnd = filePath.indexOf("://") + 3;
-		let dir = dirnameSpec(filePath);
-		while (dir.length > rootEnd) {
-			const packageJson = readPackage(dir);
-			if (packageJson !== null) {
-				return packageJson.type === "module";
-			}
-			const cut = dir.lastIndexOf("/");
-			if (cut <= rootEnd) {
-				break;
-			}
-			dir = dir.slice(0, cut);
-		}
-		return false;
-	}
-
-	function formatOf(spec, resolvedFormat) {
-		const dot = spec.lastIndexOf(".");
-		const format = dot > 0 ? FORMATS[spec.slice(dot)] : undefined;
-		if (format !== undefined) {
-			return format;
-		}
-		if (dot <= 0 || spec.endsWith(".js")) {
-			return packageDeclaresEsm(spec) ? "module" : "commonjs";
-		}
-		return resolvedFormat || "commonjs";
-	}
-
-	function isEsmFormat(format) {
-		return format === "module" || format === "module-typescript";
-	}
+	// 映射表那边碰到 file:// 形态的说明符/引用方时要靠这个换算，补给它
+	moduleMap.urlToSpec = urlToSpec;
 
 	// ---- 从 ES 模块里 import CommonJS / JSON ----
 	//
@@ -289,13 +563,9 @@ namespace jsb
 	// 标识符也能导出去）。目标本身仍旧由引擎的 require 执行，跟引擎自己加载它们时是同一份。
 	const BRIDGE_SUFFIX = "?jsb-bridge";
 
-	function loadCommonJS(spec) {
-		// 这里显式写 globalThis.require：Node 会往 CommonJS 模块里塞一个自己的 require，写裸名会被它盖掉
-		return globalThis.require(spec);
-	}
-
 	function bridgeSource(spec) {
-		const loaded = loadCommonJS(spec);
+		// 这里显式写 globalThis.require：Node 会往 CommonJS 模块里塞一个自己的 require，写裸名会被它盖掉
+		const loaded = globalThis.jsb.node.esm.loadCommonJS(spec);
 		const lines = [
 			`const __jsb_target = globalThis.jsb.node.esm.loadCommonJS(${JSON.stringify(spec)});`,
 			"export default __jsb_target;",
@@ -314,35 +584,6 @@ namespace jsb
 		return lines.join("\n");
 	}
 
-	/** 把 `godot` / `node:fs` 这类模块交给引擎的 require */
-	function isEngineModule(specifier) {
-		return ENGINE_MODULE_NAMES.includes(specifier) || specifier.startsWith("node:");
-	}
-
-	/**
-	 * 把说明符找成一个真实存在的资源路径（或者磁盘绝对路径），找不到返回 null。
-	 *
-	 * 引擎的 require、静态 import 和动态 import 都用这一套规则，三方解析结果才能对得上。
-	 */
-	function findTarget(parentSpec, specifier) {
-		// 写明了 res:// / user:// 的说明符就是绝对资源路径，直接按它找
-		if (specProtocol(specifier) !== null) {
-			return probeModuleFile(specifier);
-		}
-		// 钩子造的 file:// 地址（Node 传递依赖时递过来的就是这种）换算回资源路径
-		const asSpec = urlToSpec(specifier);
-		if (asSpec !== null) {
-			return probeModuleFile(asSpec);
-		}
-		if (resourcePath.isAbsolute(specifier)) {
-			return probeModuleFile(specifier);
-		}
-		if (specifier.startsWith("./") || specifier.startsWith("../")) {
-			return probeModuleFile(joinSpec(dirnameSpec(parentSpec), specifier));
-		}
-		return probeNodeModules(parentSpec, specifier) ?? probeSearchRoots(parentSpec, specifier);
-	}
-
 	/** 真正执行加载：资源路径交给引擎的 require，ES 模块由它转给下面那个入口，CommonJS 直接走它自己的那套 */
 	function requireSpec(spec) {
 		return globalThis.require(spec);
@@ -351,17 +592,17 @@ namespace jsb
 	// 引擎读一个 ES 模块入口时走这里（C++ 那侧见 bridge/jsb_node_esm_resolver.cpp）。
 	// Node 的 require(ES 模块) 是同步的，能一次把整条依赖链读+链接+求值完，跟 Godot 读脚本的节奏一致。
 	// 带顶层 await 的模块 Node 不让 require，在 Godot 这边也只能报错：读脚本没有异步入口，
-	// 而异步的 import() 是引擎自己的动态导入回调在负贵（见 jsb_node_esm_resolver.cpp），绕不回 Node。
+	// 而异步的 import() 是引擎自己的动态导入回调在负责（见 jsb_node_esm_resolver.cpp），绕不回 Node。
 	// createRequire 在钩子安装时不能马上调：Shadow 环境（worker 用的那份 node 环境）里拿不到
 	// 建 require 要的内部模块，一装就报错，所以留到真要加载时再建。
 	let nodeRequire = null;
-	const jsb = globalThis.jsb = globalThis.jsb || {};
-	const node = jsb.node = jsb.node || {};
+
+	const node = globalThis.jsb.node;
+
 	node.esm = node.esm || {
-		loadCommonJS,
-		// C++ 那边拿到的引用方可能是钩子造的 file:// 地址（ES 模块里写 import() 就是这种），
-		// 换回资源路径才能按引擎的规则继续找。
-		urlToSpec,
+		loadCommonJS(spec) {
+			return globalThis.require(spec);
+		},
 		/**
 		 * 动态 `import(...)` 的入口，C++ 的动态导入回调调它。
 		 *
@@ -372,17 +613,12 @@ namespace jsb
 			const box = {};
 			try {
 				const parentSpec = urlToSpec(referrer) ?? referrer;
-				if (isEngineModule(specifier)) {
-					box.ok = true;
-					box.value = requireSpec(specifier);
-					return box;
-				}
-				const target = findTarget(parentSpec, specifier);
-				if (target === null) {
+				const entry = moduleMap.find(specifier, parentSpec);
+				if (entry === null && !isEngineModule(specifier)) {
 					throw new Error(`Cannot find module '${specifier}' from '${parentSpec}'`);
 				}
 				box.ok = true;
-				box.value = requireSpec(target);
+				box.value = requireSpec(entry === null ? specifier : entry.specifier);
 			} catch (error) {
 				box.ok = false;
 				box.error = String((error && error.message) || error);
@@ -407,13 +643,18 @@ namespace jsb
 		},
 	};
 
+	function isEngineModule(specifier) {
+		return specifier === "godot" || specifier === "godot-jsb" || specifier.startsWith("node:");
+	}
+
 	nodeModule.registerHooks({
 		resolve(specifier, context, nextResolve) {
-			// 已经是我们的 URL（引擎把资源路径转成的 file:// 形式）：原样收下
+			// 已经是我们的 URL（引擎把资源路径转成的 file:// 形式）：原样收下，不再猜一次文件
 			if (urlToSpec(specifier) !== null) {
 				return { url: specifier, shortCircuit: true };
 			}
-			// 引擎的绝对资源路径，比如 res://tests/esm/entry.mjs
+			// 引擎的绝对资源路径，比如 res://tests/esm/entry.mjs：引擎读 ES 模块入口就是这形。
+			// 这里不判后缀也不查文件在不在：文件叫什么、读不到要怎么说，都跟 Node 自己的 require 保持一致
 			if (specProtocol(specifier) !== null) {
 				return { url: specToUrl(specifier), shortCircuit: true };
 			}
@@ -427,15 +668,17 @@ namespace jsb
 				// node 内置模块在这份构建里只能这么拿（Node 自己认不出自带的内置模块）
 				return { url: ENGINE_MODULE_PREFIX + specifier, shortCircuit: true };
 			}
-			const target = findTarget(parentSpec, specifier);
-			if (target === null) {
+			const entry = moduleMap.find(specifier, parentSpec);
+			if (entry === null) {
 				throw new Error(`Cannot find module '${specifier}' from '${parentSpec}'`);
 			}
+			const targetURL = specToUrl(entry.specifier);
 			// 引用方是 ES 模块、目标不是（CommonJS 或 JSON）：走上面那个转发模块
-			if (isEsmFormat(formatOf(parentSpec)) && !isEsmFormat(formatOf(target))) {
-				return { url: specToUrl(target) + BRIDGE_SUFFIX, shortCircuit: true };
+			if (moduleMap.isESModule(moduleMap.format(parentSpec)) && !moduleMap.isESModule(entry.format)) {
+				return { url: `${targetURL}${BRIDGE_SUFFIX}`, format: "module", shortCircuit: true };
 			}
-			return { url: specToUrl(target), shortCircuit: true };
+			// 不把格式一并递回去：文件是 Node 自己读过的（见 load），包声明的 type 由它自己判
+			return { url: targetURL, shortCircuit: true };
 		},
 		load(url, context, nextLoad) {
 			if (url.startsWith(ENGINE_MODULE_PREFIX)) {
@@ -456,57 +699,173 @@ namespace jsb
 			if (!fileExists(spec)) {
 				throw new Error(`GodotJS: no such module file: ${spec}`);
 			}
-			return { format: formatOf(spec, context.format), source: String(godotFileAccess().get_file_as_string(spec)), shortCircuit: true };
+			// 格式在 resolve 里就定了，Node 递过来的就是这个值；只有它没递过来
+			// （比如直接拿一个地址去 require）才自己算一遍
+			return {
+				format: context.format ?? moduleMap.format(spec),
+				source: String(godotFileAccess().get_file_as_string(spec)),
+				shortCircuit: true,
+			};
 		},
 	});
 })();
 )JS";
-    }
+
+        /** 在环境的全局对象上找一个分组的入口（`jsb.node.<group>`），取不到返回空 */
+        v8::Local<v8::Object> hooked_api(Environment* p_env, const char* p_group)
+        {
+            v8::Isolate* isolate = p_env->get_isolate();
+            const v8::Local<v8::Context> context = p_env->get_context();
+            v8::Local<v8::Value> holder = context->Global();
+            for (const char* name : { "jsb", "node" }) {
+                v8::Local<v8::Value> next;
+                if (!holder->IsObject() ||
+                        !holder.As<v8::Object>()->Get(context, impl::Helper::new_string_ascii(isolate, name)).ToLocal(&next) ||
+                        !next->IsObject()) {
+                    return v8::Local<v8::Object>();
+                }
+                holder = next;
+            }
+            v8::Local<v8::Value> group;
+            if (!holder.As<v8::Object>()->Get(context, impl::Helper::new_string_ascii(isolate, p_group)).ToLocal(&group) ||
+                    !group->IsObject()) {
+                return v8::Local<v8::Object>();
+            }
+            return group.As<v8::Object>();
+        }
+
+        /** 跑一段脚本，失败时把异常信息留在 p_error 里 */
+        bool run_script(Environment* p_env, const char* p_source, size_t p_len, const char* p_name, String* p_error)
+        {
+            v8::Isolate* isolate = p_env->get_isolate();
+            const v8::Local<v8::Context> context = p_env->get_context();
+            const v8::TryCatch try_catch(isolate);
+
+            const v8::MaybeLocal<v8::Value> result = impl::Helper::eval(isolate, context, p_source, static_cast<int>(p_len), p_name);
+            if (!result.IsEmpty())
+            {
+                return true;
+            }
+            if (p_error != nullptr)
+            {
+                *p_error = "(unknown error)";
+                if (!try_catch.Message().IsEmpty())
+                {
+                    const v8::String::Utf8Value utf8(isolate, try_catch.Message()->Get());
+                    *p_error = String::utf8(*utf8);
+                }
+            }
+            return false;
+        }
+    } // namespace
 
     bool install_node_module_hooks(Environment* p_env)
     {
         v8::Isolate* isolate = p_env->get_isolate();
-
-        // 没有 node 环境就没什么可装的：Shadow 环境（编辑器后台读脚本类名用的那份）只登记在
-        // Node 的 platform 上，并没有 node 环境，硬跑这段脚本会连 process 都拿不到。
-        if (impl::Node::get_require(p_env->node_state(), isolate).IsEmpty())
-        {
-            return false;
-        }
-
-        const v8::HandleScope handle_scope(isolate);
         const v8::Local<v8::Context> context = p_env->get_context();
-        const v8::TryCatch try_catch(isolate);
 
-        // 钩子给裸说明符找文件时要走引擎的模块搜索路径，其中 TypeScript 编译产物那一处只有这边知道，
-        // 编译钩子源码之前先挂在 globalThis 上。顺序跟 Environment 自己 add_search_path 的次序一致：
-        // 动态 import 走的是 C++ 那套解析，两边顺序不同同一个说明符就会解析到不同文件。
-        const String search_roots[] = { internal::Settings::get_jsb_out_res_path(), "res://" };
-        const v8::Local<v8::Array> search_paths = v8::Array::New(isolate, static_cast<int>(std::size(search_roots)));
-        for (int i = 0; i < static_cast<int>(std::size(search_roots)); i++) {
+        // 说明符的搜索路径：编译产物目录只有 C++ 这边知道，项目设置里额外加的也是，
+        // 装脚本之前一并挂上去（顺序就是查找顺序，编译产物在前）
+        const PackedStringArray search_roots = [&]() {
+            PackedStringArray roots;
+            roots.push_back(internal::Settings::get_jsb_out_res_path());
+            roots.push_back("res://");
+            roots.push_back("res://node_modules");
+            roots.append_array(internal::Settings::get_additional_search_paths());
+            return roots;
+        }();
+        const v8::HandleScope handle_scope(isolate);
+        const v8::Local<v8::Array> search_paths = v8::Array::New(isolate, search_roots.size());
+        for (int i = 0; i < search_roots.size(); i++) {
             search_paths->Set(context, i, impl::Helper::new_string(isolate, search_roots[i])).Check();
         }
         context->Global()
                 ->Set(context, impl::Helper::new_string_ascii(isolate, "__jsbModuleSearchPaths"), search_paths)
                 .Check();
 
-        const v8::MaybeLocal<v8::Value> result = impl::Helper::eval(isolate, context,
-            kLoaderHooksSource, static_cast<int>(sizeof(kLoaderHooksSource) - 1), "jsb.node.module.hooks.js");
-
-        if (result.IsEmpty())
+        String error;
+        if (!run_script(p_env, kModuleMapSource, sizeof(kModuleMapSource) - 1, "jsb.node.module.map.js", &error))
         {
-            String message = "(unknown error)";
-            if (!try_catch.Message().IsEmpty())
-            {
-                const v8::String::Utf8Value utf8(isolate, try_catch.Message()->Get());
-                message = String::utf8(*utf8);
-            }
-            JSB_LOG(Error, "node: cannot install the res:// loader hooks: %s", message.utf8().get_data());
+            JSB_LOG(Error, "node: cannot install the module resolver: %s", error.utf8().get_data());
+            return false;
+        }
+
+        // 没有 node 环境就到此为止：Shadow 环境（编辑器后台读脚本类名用的那份）只登记在 Node 的
+        // platform 上，并没有 node 环境，硬跑加载钩子那段会连 process 都拿不到。
+        // 说明符的映射上面那段已经装好了，Shadow 环境照样能找模块。
+        if (impl::Node::get_require(p_env->node_state(), isolate).IsEmpty())
+        {
+            return false;
+        }
+
+        if (!run_script(p_env, kLoaderHooksSource, sizeof(kLoaderHooksSource) - 1, "jsb.node.module.hooks.js", &error))
+        {
+            JSB_LOG(Error, "node: cannot install the res:// loader hooks: %s", error.utf8().get_data());
             return false;
         }
 
         JSB_LOG(Debug, "node: loader hooks installed for res:// and user://");
         return true;
+    }
+
+    ModuleSourceLocation resolve_module_source(Environment* p_env, const String& p_specifier, const String& p_referrer)
+    {
+        ModuleSourceLocation location;
+        if (p_specifier.is_empty())
+        {
+            return location;
+        }
+
+        const v8::Local<v8::Object> api = hooked_api(p_env, "module");
+        if (api.IsEmpty())
+        {
+            return location;
+        }
+
+        v8::Isolate* isolate = p_env->get_isolate();
+        const v8::Local<v8::Context> context = p_env->get_context();
+        const v8::Local<v8::Value> find_value =
+                api->Get(context, impl::Helper::new_string_ascii(isolate, "find")).FromMaybe(v8::Local<v8::Value>());
+        if (!find_value->IsFunction())
+        {
+            return location;
+        }
+
+        const v8::HandleScope handle_scope(isolate);
+        v8::Local<v8::Value> argv[] = {
+            impl::Helper::new_string(isolate, p_specifier),
+            impl::Helper::new_string(isolate, p_referrer),
+        };
+        v8::Local<v8::Value> entry;
+        if (!find_value.As<v8::Function>()->Call(context, api, 2, argv).ToLocal(&entry) || !entry->IsObject())
+        {
+            return location;
+        }
+
+        const v8::Local<v8::Object> result = entry.As<v8::Object>();
+        const v8::Local<v8::Value> path =
+                result->Get(context, impl::Helper::new_string_ascii(isolate, "specifier")).FromMaybe(v8::Local<v8::Value>());
+        if (!path->IsString())
+        {
+            return location;
+        }
+        // 模块 id 一律用资源路径：从磁盘地址那边引过来的（脚本的引用方有可能是这种）先换回来，
+        // 同一个文件不管从哪边引都是同一个 id，不会在模块缓存里落成两份。
+        location.path = ProjectSettings::get_singleton()->localize_path(impl::Helper::to_string(isolate, path));
+
+        const v8::Local<v8::Value> format =
+                result->Get(context, impl::Helper::new_string_ascii(isolate, "format")).FromMaybe(v8::Local<v8::Value>());
+        if (format->IsString())
+        {
+            location.format = impl::Helper::to_string(isolate, format);
+        }
+        const v8::Local<v8::Value> package =
+                result->Get(context, impl::Helper::new_string_ascii(isolate, "package")).FromMaybe(v8::Local<v8::Value>());
+        if (package->IsString())
+        {
+            location.package_json = impl::Helper::to_string(isolate, package);
+        }
+        return location;
     }
 }
 

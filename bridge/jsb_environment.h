@@ -523,7 +523,7 @@ namespace jsb
         /// 记下一条「reject 时还没人接」的 Promise，等 `update()` 时再判要不要报。
         void note_promise_rejection(v8::Local<v8::Promise> p_promise, v8::Local<v8::Value> p_reason);
 
-        /// 放弃报这条拒绝：它的值已经被当成异常抛给脚本了（见 `NodeESMModuleResolver::load`）。
+        /// 放弃报这条拒绝：它的值已经被当成异常抛给脚本了（见 `load_es_module_via_node`）。
         void drop_promise_rejection(const v8::Local<v8::Value>& p_reason);
 
         /// 报掉还攒着、到现在仍然没人接的拒绝。帧末调用。
@@ -556,11 +556,11 @@ namespace jsb
             return *loader;
         }
 
-        class IModuleResolver* find_module_resolver(const String& p_module_id, ModuleSourceInfo& r_source_info) const
+        class IModuleResolver* find_module_resolver(Environment* p_env, const String& p_referrer, const String& p_module_id, ModuleSourceInfo& r_source_info) const
         {
             for (IModuleResolver* resolver : module_resolvers_)
             {
-                if (resolver->get_source_info(p_module_id, r_source_info))
+                if (resolver->get_source_info(p_env, p_referrer, p_module_id, r_source_info))
                 {
                     return resolver;
                 }

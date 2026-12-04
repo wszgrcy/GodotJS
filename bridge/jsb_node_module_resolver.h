@@ -20,7 +20,7 @@ namespace jsb
             prefix_only_(p_prefix_only)
         {}
 
-        virtual bool get_source_info(const String& p_module_id, ModuleSourceInfo& r_source_info) override;
+        virtual bool get_source_info(Environment* p_env, const String& p_referrer, const String& p_module_id, ModuleSourceInfo& r_source_info) override;
 
         virtual bool load(Environment* p_env, const String& p_asset_path, JavaScriptModule& p_module, bool p_defer_esm_evaluation = false) override;
 

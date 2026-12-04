@@ -23,6 +23,9 @@ namespace jsb
         // source file path (also used as the moduleid in module_cache)
         String source_filepath;
 
+        // 文件按哪种模块格式读，见 `IModuleResolver::get_source_info`
+        String format;
+
         // [optional] filepath of package.json which the source file is indirectly resolved from
         String package_filepath;
     };

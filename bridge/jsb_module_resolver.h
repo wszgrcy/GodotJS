@@ -6,14 +6,29 @@
 
 namespace jsb
 {
+    class Environment;
+
+    /**
+     * 把一个模块的源码读成 V8 里可执行的模块。
+     *
+     * 「这个说明符是哪个文件、是什么格式」不在这里判：资源在 pck 里，Node 的 `fs` 看不见，
+     * 所以由 Node 的加载钩子给出答案（见 bridge/jsb_node_module_hooks.cpp 里的 `jsb.node.module.find`），
+     * 这里只按判出来的格式执行。
+     */
     class IModuleResolver
     {
     public:
         virtual ~IModuleResolver() = default;
 
-        // check if the given module_id is valid to resolve
-        // `r_asset_path` will be set if there is an available source file in `FileAccess` which matches the given `module_id`
-        virtual bool get_source_info(const String& p_module_id, ModuleSourceInfo& r_source_info) = 0;
+        /**
+         * 说明符对应的源码在哪、是什么格式；判不出来返回 false（交回链上的下一个解析器）。
+         *
+         * `p_referrer` 是引用方的模块 id（可以为空）：相对说明符从它所在目录起算，
+         * 裸说明符从它上层的 node_modules 起算。
+         * `r_source_info.source_filepath` 命中的文件，一律是资源路径（`res://` / `user://` 开头），
+         * 模块 id 就是它，同一个文件不管从哪边引都必须是同一个 id。
+         */
+        virtual bool get_source_info(Environment* p_env, const String& p_referrer, const String& p_module_id, ModuleSourceInfo& r_source_info) = 0;
 
         /**
          * load source into the module
@@ -32,49 +47,26 @@ namespace jsb
     };
 
     /**
-     * the default module resolver finds source files directly with `FileAccess` in all `search_paths`.
-     * The module is defined in commonjs style.
+     * CommonJS 模块：源码按 Node 的模块外壳（`exports, require, module, __filename, __dirname`）
+     * 编译执行。后缀试探、node_modules、package.json 这些查找都在加载钩子那边。
      */
     class DefaultModuleResolver : public IModuleResolver
     {
     public:
         virtual ~DefaultModuleResolver() override = default;
 
-        virtual bool get_source_info(const String& p_module_id, ModuleSourceInfo& r_source_info) override;
+        virtual bool get_source_info(Environment* p_env, const String& p_referrer, const String& p_module_id, ModuleSourceInfo& r_source_info) override;
 
         /** load module from asset path (use FileAccessSourceReader) */
         // CommonJS 没有稍后再求值这一说，p_defer_esm_evaluation 在这里用不上
         virtual bool load(Environment* p_env, const String& p_asset_path, JavaScriptModule& p_module, bool p_defer_esm_evaluation = false) override;
 
-        DefaultModuleResolver& add_search_path(const String& p_path);
-
         /** Compile source from reader (in commonjs style) and init as module */
         static bool load(Environment* p_env, const String& p_asset_path, const internal::ISourceReader& p_reader, JavaScriptModule& p_module);
 
-    protected:
-        bool check_absolute_file_path(const String& p_module_id, ModuleSourceInfo& o_source_info);
-        bool check_package_file_path(const String& p_package_path, const String& p_module_id, ModuleSourceInfo& o_source_info);
-        bool check_search_path(const String& p_search_path, const String& p_module_id, ModuleSourceInfo& o_source_info);
-
-        static String resolve_package_export(const Dictionary& p_exports, const String& p_condition, const String& p_module_id);
-
-        // read the source buffer (transformed into commonjs)
-        static size_t read_all_bytes_with_shebang(const internal::ISourceReader& p_reader, Vector<uint8_t>& o_bytes);
-
-        static bool check_implicit_source_path(const String& p_module_id, String& o_path);
-
     private:
-
-        Dictionary package_exports_cache;
-
-        // Helper function for recursive resolution of exports target values
-        // p_value: The value retrieved from package.json exports map
-        // p_condition: The conditional key to prioritize. In our case, most likely "require".
-        // p_subpath: The portion of path (suffix) which did not match the lookup prefix
-        // p_wildcard: True if the matched exports key contained a wildcard ('*')
-        static String resolve_package_export_value(const Variant& p_value, const String& p_condition, const String& p_subpath, bool p_wildcard);
-
-        Vector<String> search_paths_;
+        // 把源码包成 Node 的模块外壳再交给 V8
+        static size_t read_all_bytes_with_shebang(const internal::ISourceReader& p_reader, Vector<uint8_t>& o_bytes);
     };
 }
 
