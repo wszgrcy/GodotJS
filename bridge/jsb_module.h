@@ -40,37 +40,17 @@ namespace jsb
         // the default class exported in this JS module
         ScriptClassID script_class_id;
 
-#if JSB_NATIVE_ESM && JSB_WITH_V8
-        // 由 NativeESMModuleResolver 用 `v8::ScriptCompiler::CompileModule` 编译出来的模块。
-        // 走 CommonJS 路径加载的模块这里是空的。
-        v8::Global<v8::Module> esm_module;
+        // 读源码、编译、求值任一步失败过。没有这个标记，下一次加载会把缓存里那个空壳
+        // 当“加载成功”交出去。
+        bool load_failed = false;
 
-        // 顶层 await 还没 settle 就被同步入口取过一次。V8 不允许对求值中的模块再求值，
-        // 所以这种模块后面也不能再用，只能报错。
-        bool esm_evaluation_stalled = false;
+        // 上次失败时抛出的那个异常，留着是为了同一个模块再加载一次还能报出原来的错，
+        // 而不是只给一句“之前失败过”。
+        v8::Global<v8::Value> load_error;
 
-        // 读源码、编译、链接、求值任一步失败过。编译和链接失败时 V8 不会把异常存在模块上，
-        // 只能靠这个标记让后续加载继续报错，而不是“第二次加载成功但导出是空的”。
-        bool esm_load_failed = false;
-#endif
-
-        /**
-         * 这个模块之前求值失败、或者还卡在顶层 await 时，把它当成错误报出去，
-         * 返回 true 表示已挂上异常、调用方不能把这个模块当“加载成功”交出去。
-         * V8 会把求值失败时的异常缓存在模块上，这里就是把它重新抛出去。
-         */
-        bool rethrow_esm_failure(v8::Isolate* p_isolate) const;
-
-        // 是否由 V8 原生模块机制加载。这类模块的导出要等整个依赖图求值完才读得到，
-        // 脚本类的登记也要等求值完才能做。
-        jsb_force_inline bool is_native_esm() const
-        {
-#if JSB_NATIVE_ESM && JSB_WITH_V8
-            return !esm_module.IsEmpty();
-#else
-            return false;
-#endif
-        }
+        // 上一次加载失败过，就继续按失败处理：把异常挂到 isolate 上并返回 true，
+        // 调用方据此不能把这个模块当“加载成功”交出去。
+        bool rethrow_load_failure(v8::Isolate* p_isolate) const;
 
 #if JSB_SUPPORT_RELOAD && defined(TOOLS_ENABLED)
         bool reload_requested = false;

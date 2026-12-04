@@ -68,6 +68,89 @@ function expectThrowsIncluding(label, fn, needle) {
 }
 
 /**
+ * ES 模块的行为用例（资源在 res://tests/esm 下）。
+ *
+ * 引擎把 `.mjs` 这类文件交给 Node 的加载器：入口由 `Environment::load` 递进去，拿回来的命名空间
+ * 就挂在模块记录的 `exports` 上，所以这里用引擎自己的 `require` 加载入口，再看导出的值。
+ * 每一行都是一条不能被弄坏的行为：导出写法、循环依赖、CJS/JSON/第三方包互操作、import.meta、
+ * 动态 import，以及加载失败时必须次次报原来的错。
+ *
+ * 带顶层 await 的模块单独归到“该报错”那一类：Godot 读脚本是同步的，Node 只让 `require(ES 模块)`
+ * 这种同步入口读不带顶层等待的模块（跟 Node 自己的限制一致）。
+ */
+function checkEsmFixtures(expectNoThrow, expectNoThrowAsync, expectThrowsIncluding) {
+	const ESM = "res://tests/esm";
+	const mod = (name) => require(`${ESM}/${name}`);
+
+	// 常见的导出写法
+	expectNoThrow("ESM 默认导出", () => mod("forms.mjs").default, "forms");
+	expectNoThrow("ESM 重命名导出", () => mod("forms.mjs").renamed, "world");
+	expectNoThrow("ESM 星号转发过来的名字", () => mod("forms.mjs").FROM_EXTRA, "extra");
+	expectNoThrow("ESM 命名空间导入参与计算", () => mod("forms.mjs").joined, "42-world-world");
+	expectNoThrow("ESM 导出的函数能调用", () => mod("forms.mjs").double(21), 42);
+	expectNoThrow("ESM 导出的类是个函数", () => typeof mod("forms.mjs").Widget, "function");
+
+	// 从 ES 模块里 import CommonJS / JSON / `godot` 模块
+	expectNoThrow("ESM import CommonJS：默认导出就是 module.exports", () => mod("interop.mjs").cjs_default_is_object, true);
+	expectNoThrow("ESM import CommonJS：具名导出", () => mod("interop.mjs").cjs_from, 7);
+	expectNoThrow("ESM import CommonJS：属性名不是合法标识符也能转出来", () => mod("interop.mjs").oddName, "odd-name");
+	expectNoThrow("ESM import CommonJS：纯数字属性名", () => mod("interop.mjs").zeroKey, "zero-key");
+	expectNoThrow("ESM import CommonJS：exports.default 不顶掉默认导出", () => mod("interop.mjs").cjs_default_prop, "cjs-default-prop");
+	expectNoThrow("ESM import JSON", () => mod("interop.mjs").json_answer, 42);
+	expectNoThrow("ESM import godot 模块", () => mod("interop.mjs").godot_node_is_function, true);
+	expectNoThrow("ESM 自己的默认导出", () => mod("interop.mjs").default, "interop");
+
+	// ESM -> CommonJS -> ESM：中间那层 CommonJS 里又 require 了一个 .mjs
+	expectNoThrow("ESM 经过 CommonJS 中间层", () => mod("chain.mjs").leaf, "leaf-via-widget");
+
+	// 循环依赖
+	expectNoThrow("循环依赖：a 看到的 b", () => mod("cycle_a.mjs").seenFromA, "b");
+	expectNoThrow("循环依赖：b 看到的 a", () => mod("cycle_b.mjs").seenFromB, "a");
+
+	// import.meta
+	expectNoThrow("import.meta.url 指向自己", () => String(mod("meta.mjs").url).includes("tests/esm/meta.mjs"), true);
+	expectNoThrow("import.meta 上有 resolve", () => String(mod("meta.mjs").meta_keys).includes("resolve"), true);
+	expectNoThrow("import.meta.resolve 解析相对路径", () => String(mod("meta.mjs").resolved).endsWith("/extra.mjs"), true);
+	expectNoThrow("import.meta.resolve 解析不到时报错", () => String(mod("meta_bad.mjs").outcome).startsWith("threw:"), true);
+
+	// 模块里写动态 import（不带顶层 await，调用导出的函数时才跑）
+	expectNoThrowAsync("动态 import .mjs", async () => await mod("dyn_async.mjs").load_hello(), 42);
+	expectNoThrowAsync("动态 import 找不到文件只是 reject",
+		async () => String(await mod("dyn_async.mjs").load_missing()).startsWith("rejected:"), true);
+
+	// ES 模块里 import 装在 res://node_modules 下的 CommonJS 包
+	expectNoThrow("ESM import 第三方 CommonJS 包", () => mod("bare_papaparse.mjs").parse_type, "function");
+	expectNoThrow("ESM import 第三方 CommonJS 包：真能跑", () => mod("bare_papaparse.mjs").roundtrip, 1);
+
+	// 模块身份与解析细节
+	expectNoThrow("同一个模块只执行一次", () => mod("identity_main.mjs").same, true);
+	expectNoThrow("说明符不写扩展名也能解析", () => mod("no_ext.mjs").v, "world");
+	expectNoThrow("工程根目录下的模块能引到同目录的文件", () => require("res://esm_root_a.mjs").value, "root-sibling");
+	expectNoThrow("包自带 package.json 写了 type:module 的 .js 按 ES 模块算", () => mod("pkg_type_module/index.js").joined, "type-module-js/sub");
+
+	// CommonJS 入口里 require 一个 .mjs：拿到的也是命名空间
+	expectNoThrow("CommonJS require .mjs 的默认导出", () => mod("cjs_requires_esm.js").via_require, 42);
+	expectNoThrow("CommonJS require .mjs 的具名导出", () => mod("cjs_requires_esm.js").via_require_named, "world");
+
+	// 默认导出的类能当 Godot 脚本类用
+	expectNoThrow(".mjs 里默认导出的类能加载", () => typeof mod("widget_class.mjs").default, "function");
+
+	// 入口自带的自检（对不上就会抛）
+	expectNoThrow("入口模块自检通过", () => (mod("entry.mjs"), "ok"), "ok");
+
+	// 该失败的几类：不能第二次当成功返回
+	expectThrowsIncluding("ESM 运行时抛错", () => mod("boom.mjs"), "esm-boom");
+	expectThrowsIncluding("同一个报错模块再加载一次，报的还是原来的错", () => mod("boom.mjs"), "esm-boom");
+	expectThrowsIncluding("语法错误", () => mod("broken.mjs"), "Unexpected token");
+	expectThrowsIncluding("依赖的文件不存在", () => mod("missing_dep.mjs"), "nope.mjs");
+	expectThrowsIncluding("ESM import 一个会抛错的 CommonJS", () => mod("imports_bad_cjs.mjs"), "cjs-boom");
+	expectThrowsIncluding("具名 import 引擎类不支持", () => mod("godot_named.mjs"), "does not provide an export named");
+	// 带顶层 await 的模块：同步入口读不了，报的是 Node 自己的那句
+	expectThrowsIncluding("顶层 await 的模块同步加载不了", () => mod("tla.mjs"), "top-level await");
+	expectThrowsIncluding("顶层 await 等事件循环的模块也一样", () => mod("stall.mjs"), "top-level await");
+}
+
+/**
  * 覆盖装在 Node 加载器上的 res:// 钩子。
  *
  * 钩子把 res:// / user:// 的源码用 Godot 的 FileAccess 读出来交给 Node，剩下的解析、类型剥离、
@@ -123,6 +206,8 @@ class TestNodeLoader extends godot.Node {
 				async () => (await import(`${FIXTURES}/fx-book.js`)).pages, 320);
 			await expectNoThrowAsync("import() 相对路径的 .mjs",
 				async () => (await import("./fx-shape.mjs")).perimeter({ w: 3, h: 4 }), 14);
+
+			await checkEsmFixtures(expectNoThrow, expectNoThrowAsync, expectThrowsIncluding);
 		} catch (error) {
 			fail("node-loader", error);
 		}

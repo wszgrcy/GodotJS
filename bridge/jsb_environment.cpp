@@ -11,7 +11,7 @@
 #include "jsb_class_register.h"
 #include "jsb_essentials.h"
 #include "jsb_amd_module_loader.h"
-#include "jsb_native_esm_resolver.h"
+#include "jsb_node_esm_resolver.h"
 #include "jsb_thread_safe_for_nodes_scope.h"
 #include "jsb_node_module_resolver.h"
 #include "jsb_node_module_hooks.h"
@@ -434,7 +434,7 @@ namespace jsb
 #if JSB_WITH_NODE
                 // res:// / user:// 交给 Node 的加载器：必须在脚本开始加载之前装好，
                 // 后面第一次 require/import 到这些路径时才认得它们。Shadow 环境没有 node 环境，返回 false。
-                install_node_module_hooks(this);
+                node_module_hooks_ready_ = install_node_module_hooks(this);
 #endif
             }
 
@@ -502,14 +502,18 @@ namespace jsb
         this->add_module_resolver<NodeModuleResolver>(/* p_prefix_only = */ true);
 #endif
 
-#if JSB_NATIVE_ESM && JSB_WITH_V8
-        // 排在第一个，`.mjs` 先被原生 ESM 解析器抢走，其余扩展名仍然走下面的 CommonJS 解析器
-        this->add_module_resolver<jsb::NativeESMModuleResolver>()
-            .add_search_path(jsb::internal::Settings::get_jsb_out_res_path())
-            .add_search_path("res://")
-            .add_search_path("res://node_modules")
-        ;
-        jsb::NativeESMModuleResolver::install_host_callbacks(this);
+#if JSB_WITH_NODE
+        // 排在第一个：ES 模块文件（`.mjs` 这些）由它转给 Node 的加载器，其余扩展名仍然走下面的 CommonJS 解析器。
+        if (node_module_hooks_ready_)
+        {
+            this->add_module_resolver<jsb::NodeESMModuleResolver>()
+                .add_search_path(jsb::internal::Settings::get_jsb_out_res_path())
+                .add_search_path("res://")
+                .add_search_path("res://node_modules")
+            ;
+            // 脚本（不是 ES 模块）里写的 `import(...)`：node 给脚本准备的回调认不了 GodotJS 的脚本，自己登记一份
+            install_node_esm_dynamic_import(this);
+        }
 #endif
 
         jsb::DefaultModuleResolver& resolver = this->add_module_resolver<jsb::DefaultModuleResolver>()
@@ -569,11 +573,6 @@ namespace jsb
             // function_bank_.clear();
 
             context->SetAlignedPointerInEmbedderData(kContextEmbedderData, nullptr, v8::kEmbedderDataTypeTagDefault);
-
-#if JSB_NATIVE_ESM && JSB_WITH_V8
-            // script id 是按 isolate 分配的，context 重建后旧的映射就认不出模块了，不能留着
-            clear_esm_module_script_ids();
-#endif
 
             module_cache_.deinit();
             context_.Reset();
@@ -1064,7 +1063,8 @@ namespace jsb
         JavaScriptModule* resolved_module = module_cache_.find(p_module_id);
         if (resolved_module && !resolved_module->is_reloading())
         {
-            if (resolved_module->rethrow_esm_failure(isolate_))
+            // 之前加载失败过的模块，不能当"已经加载好"交出去
+            if (resolved_module->rethrow_load_failure(isolate_))
             {
                 return nullptr;
             }
@@ -1167,7 +1167,7 @@ namespace jsb
             resolved_module = module_cache_.find(module_id);
 
             // 之前求值失败、或还卡在顶层 await 的模块，不能当“已经加载好”交出去
-            if (resolved_module && !resolved_module->is_reloading() && resolved_module->rethrow_esm_failure(isolate))
+            if (resolved_module && !resolved_module->is_reloading() && resolved_module->rethrow_load_failure(isolate))
             {
                 return nullptr;
             }
@@ -1189,16 +1189,12 @@ namespace jsb
                         return nullptr;
                     }
 
-                    // 原生 ESM 的导出要等整个依赖图求值完才读得到，脚本类登记交给 NativeESMModuleResolver
-                    if (!resolved_module->is_native_esm())
+                    const impl::TryCatch try_catch_run(isolate);
+                    v8::HandleScope parse_scope(isolate);
+                    ScriptClassInfo::_parse_script_class(isolate, context, *resolved_module);
+                    if (try_catch_run.has_caught())
                     {
-                        const impl::TryCatch try_catch_run(isolate);
-                        v8::HandleScope parse_scope(isolate);
-                        ScriptClassInfo::_parse_script_class(isolate, context, *resolved_module);
-                        if (try_catch_run.has_caught())
-                        {
-                            JSB_LOG(Error, "something wrong when parsing '%s'\n%s", module_id, BridgeHelper::get_exception(try_catch_run));
-                        }
+                        JSB_LOG(Error, "something wrong when parsing '%s'\n%s", module_id, BridgeHelper::get_exception(try_catch_run));
                     }
                 }
 
@@ -1225,18 +1221,14 @@ namespace jsb
                 }
 
                 module.on_load(isolate, context);
-                // 原生 ESM 的导出要等整个依赖图求值完才读得到，脚本类登记交给 NativeESMModuleResolver
-                if (!module.is_native_esm())
+                const impl::TryCatch try_catch_run(isolate);
                 {
-                    const impl::TryCatch try_catch_run(isolate);
-                    {
-                        v8::HandleScope parse_scope(isolate);
-                        ScriptClassInfo::_parse_script_class(isolate, context, module);
-                    }
-                    if (try_catch_run.has_caught())
-                    {
-                        JSB_LOG(Error, "something wrong when parsing '%s'\n%s", module_id, BridgeHelper::get_exception(try_catch_run));
-                    }
+                    v8::HandleScope parse_scope(isolate);
+                    ScriptClassInfo::_parse_script_class(isolate, context, module);
+                }
+                if (try_catch_run.has_caught())
+                {
+                    JSB_LOG(Error, "something wrong when parsing '%s'\n%s", module_id, BridgeHelper::get_exception(try_catch_run));
                 }
 
                 resolved_module = &module;

@@ -7,7 +7,6 @@
 // 编译单元。TEST_CASE 是静态自注册的，编进来就会出现在 --test 的列表里。
 #include "jsb/jsb_test_helpers.h"
 #include "jsb/test_jsb_any_runtime.h"
-#include "jsb/test_jsb_esm_runtime.h"
 #include "jsb/test_jsb_sarray.h"
 #include "jsb/test_jsb_script_class_name.h"
 #include "jsb/test_jsb_v8_runtime.h"
