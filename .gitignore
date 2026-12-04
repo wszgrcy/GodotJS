@@ -4,7 +4,6 @@ __pycache__
 *.obj
 *.o
 
-/lws
 /v8
 /node
 
