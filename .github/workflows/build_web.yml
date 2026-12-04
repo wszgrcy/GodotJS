@@ -26,7 +26,6 @@ env:
     tests=no
     debug_symbols=no
     use_closure_compiler=yes
-    skip_js_runtime=yes
 
 jobs:
   web-template:
