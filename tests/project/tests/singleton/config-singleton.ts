@@ -1,11 +1,11 @@
-import { Node } from "godot";
+import gd from "godot";
 import TestJson from "res://config/test.json";
 
 type TestType = {
     test: boolean;
 };
 
-export default class ConfigSingleton extends Node {
+export default class ConfigSingleton extends gd.Node {
     static _singleton: ConfigSingleton;
 
     static get singleton() {

@@ -30,15 +30,3 @@ export function auto_complete(pattern: string): PackedStringArray {
     }
     return results;
 }
-
-export function run_npm_install() {
-    let exe_path = OS.get_name() != "Windows" ? "npm" : "npm.cmd";
-    let pid = OS.create_process(exe_path, ["install"], true);
-    if (pid == -1) {
-        console.error(
-            "Failed to execute `npm install`, please ensure that node.js has been installed properly, and run it manually in the project root path.",
-        );
-    } else {
-        console.log("Started process: npm install");
-    }
-}

@@ -3,9 +3,7 @@
         /* Visit https://aka.ms/tsconfig to read more about this file */
 
         /* Projects */
-        "incremental": true /* Save .tsbuildinfo files to allow for incremental compilation of projects. */,
         // "composite": true,                                /* Enable constraints that allow a TypeScript project to be used with project references. */
-        "tsBuildInfoFile": ".godot/.tsbuildinfo" /* Specify the path to .tsbuildinfo incremental compilation file. */,
         // "disableSourceOfProjectReferenceRedirect": true,  /* Disable preferring source files instead of declaration files when referencing composite projects. */
         // "disableSolutionSearching": true,                 /* Opt a project out of multi-project reference checking when editing. */
         // "disableReferencedProjectLoad": true,             /* Reduce the number of projects loaded automatically by TypeScript. */
@@ -55,23 +53,17 @@
         // "declaration": true,                              /* Generate .d.ts files from TypeScript and JavaScript files in your project. */
         // "declarationMap": true,                           /* Create sourcemaps for d.ts files. */
         // "emitDeclarationOnly": true,                      /* Only output d.ts files and not JavaScript files. */
-        "sourceMap": true /* Create source map files for emitted JavaScript files. */,
         // "inlineSourceMap": true,                          /* Include sourcemap files inside the emitted JavaScript. */
         // "outFile": "./",                                  /* Specify a file that bundles all outputs into one JavaScript file. If 'declaration' is true, also designates a file that bundles all .d.ts output. */
-        "outDir": ".godot/GodotJS" /* Specify an output folder for all emitted files. */,
         // "removeComments": true,                           /* Disable emitting comments. */
-        // "noEmit": true,                                   /* Disable emitting files from a compilation. */
         // "importHelpers": true,                            /* Allow importing helper functions from tslib once per project, instead of including them per-file. */
         // "importsNotUsedAsValues": "remove",               /* Specify emit/checking behavior for imports that are only used for types. */
         // "downlevelIteration": true,                       /* Emit more compliant, but verbose and less performant JavaScript for iteration. */
-        "sourceRoot": "../../../" /* Specify the root path for debuggers to find the reference source code. */,
         // "mapRoot": "",                                    /* Specify the location where debugger should locate map files instead of generated locations. */
         // "inlineSources": true,                            /* Include source code in the sourcemaps inside the emitted JavaScript. */
         // "emitBOM": true,                                  /* Emit a UTF-8 Byte Order Mark (BOM) in the beginning of output files. */
-        "newLine": "crlf" /* Set the newline character for emitting files. */,
         // "stripInternal": true,                            /* Disable emitting declarations that have '@internal' in their JSDoc comments. */
         // "noEmitHelpers": true,                            /* Disable generating custom helper functions like '__extends' in compiled output. */
-        "noEmitOnError": true /* Disable emitting files if any type checking errors are reported. */,
         // "preserveConstEnums": true,                       /* Disable erasing 'const enum' declarations in generated code. */
         // "declarationDir": "./",                           /* Specify the output directory for generated declaration files. */
         // "preserveValueImports": true,                     /* Preserve unused imported values in the JavaScript output that would otherwise be removed. */
@@ -107,9 +99,10 @@
 
         /* Completeness */
         // "skipDefaultLibCheck": true,                      /* Skip type checking .d.ts files that are included with TypeScript. */
-        "skipLibCheck": true /* Skip type checking all .d.ts files. */
+        "skipLibCheck": true /* Skip type checking all .d.ts files */,
+
+        /* 引擎直接读 `.ts` 运行，运行期不读编译产物；tsc 在这里只负责类型检查。 */
+        "noEmit": true
     },
-    // lib-probe.ts 故意不参与编译：它的产物由手写的 `.mjs` 提供，用来复现「构建器只输出
-    // `.mjs`」的情形。tsc 一旦生成 `.js`，tests/script-class 那个用例的前提就没了。
-    "exclude": ["libs/lib-probe.ts"]
+    "exclude": ["node_modules", ".godot"]
 }

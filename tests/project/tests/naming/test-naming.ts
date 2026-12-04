@@ -1,4 +1,8 @@
-import { Node, Node3D } from "godot";
+import gd from "godot";
+
+// 本文件多处拿构造器当值用（`new Node3D()`、`class ... extends Node3D`），
+// 取一次局部引用，免得满篇 `gd.` 掩读过未重点。
+const Node3D = gd.Node3D;
 
 // 判负靠这行 sentinel：runner 要求输出里必须出现 COMPLETED，且一旦出现 FAILED 就判失败。
 const FAILURE_SENTINEL = "GODOTJS_TEST_PROJECT_FAILED";
@@ -30,7 +34,7 @@ function describeOwnName(fn: object) {
  * 于是 `node.name = "X"` 只会改到 JS 包装对象，引擎名不变且不报错。
  * 这里同时守住反面：JS 类与函数自带的 `name` 不能被 Godot 属性顶掉。
  */
-export default class TestNaming extends Node {
+export default class TestNaming extends gd.Node {
     _ready() {
         try {
             // 属性读写要和引擎名一致，这是 GDScript 里本来就成立的写法

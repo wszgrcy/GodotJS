@@ -13,6 +13,9 @@ namespace jsb
 
         virtual bool load(Environment* p_env, JavaScriptModule& p_module) override;
 
+        /// 导出表是个代理：属性（引擎类）第一次读到时才造出来，链接 ES 模块时列不全
+        virtual bool has_named_exports() const override { return false; }
+
     private:
         v8::Local<v8::Object> _get_loader_proxy(Environment* p_env);
 

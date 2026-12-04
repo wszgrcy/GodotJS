@@ -1,4 +1,4 @@
-import { Node } from "godot";
+import gd from "godot";
 import { reportTestCompleted, reportTestFailure } from "../test-status";
 
 /**
@@ -21,10 +21,6 @@ import { reportTestCompleted, reportTestFailure } from "../test-status";
  * `run-runtime-matrix.mts` 里标了 `timer clock` 的那一步。
  *
  * 定时器停摆时 `await` 根本不返回，所以整体挂一个墙上时间兜底，到点直接判负退出。
- *
- * 改完本文件要重跑一次 `tests/project` 的构建（`pnpm build`，或直接 `node_modules/.bin/tsc`）。
- * 引擎读的是 `tests/project/.godot/GodotJS/` 下的编译产物，不重编就会拿着旧产物跑，
- * 用例会“通过”但其实跑的不是你改的那份。
  */
 
 /** 整个用例的时间预算，超了就判负。 */
@@ -54,7 +50,7 @@ function busy(p_ms: number): void {
 	}
 }
 
-export default class TimerClock extends Node {
+export default class TimerClock extends gd.Node {
 	private startedAtMs = Date.now();
 	private finished = false;
 

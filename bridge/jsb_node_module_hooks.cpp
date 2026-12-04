@@ -127,19 +127,61 @@ namespace jsb
 	//
 	// 查找规则照 Node 的 CommonJS 解析走：先按文件（原样 → 补后缀），再按目录（package.json
 	// 声明的入口 → index.*）；包名一律走 node_modules（从引用方所在目录一层层往上，到协议根为止），
-	// 路径形式一律相对引用方。后缀里没有 .ts：无后缀说明符仍然只认编译产物，跟以前一致。
+	// 路径形式一律相对引用方。`.ts` 与 `.js` 一样是源文件，无后缀的说明符两种都能命中。
 
-	const MODULE_EXTENSIONS = [".js", ".cjs", ".mjs", ".json"];
+	// 同一个名字既有 `.js` 又有 `.ts` 时以 `.js` 为准：`.js` 是现成能跑的那一份，`.ts` 还要剥类型
+	const MODULE_EXTENSIONS = [".js", ".cjs", ".mjs", ".json", ".ts", ".cts", ".mts"];
 	const PACKAGE_EXPORTS_CONDITIONS = ["require", "default"];
 
-	/** 一个路径指哪个文件：原样 → 补上常见后缀 */
+	/**
+	 * 类型声明文件（`.d.ts` 这一类）里只有 `declare`，没有运行期内容，不能当模块用：
+	 * 交给 Node 剥类型再执行只会得到一个语法错误，所以在判定阶段就当它不存在。
+	 */
+	function isTypeDeclaration(path) {
+		return path.endsWith(".d.ts") || path.endsWith(".d.mts") || path.endsWith(".d.cts");
+	}
+
+	/** 去掉末尾已知的模块后缀；不是已知后缀就返回 null */
+	function stripModuleExtension(path) {
+		for (const extension of MODULE_EXTENSIONS) {
+			if (path.endsWith(extension)) {
+				return path.slice(0, path.length - extension.length);
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * 一个路径指哪个文件：原样 → 补上常见后缀 → 换掉已写的后缀。
+	 *
+	 * 最后一步是为 TypeScript 的写法留的：`import "./foo.js"` 在 TS 工程里常常指向 `foo.ts`
+	 * （以前由 tsc 在编译时改回来），现在引擎直接读 `.ts`，磁盘上并没有 `foo.js`，
+	 * 不换后缀这类写法就全部找不到文件。
+	 */
 	function probeFile(path) {
 		if (fileExists(path)) {
+			if (isTypeDeclaration(path)) {
+				throw new Error(`'${path}' is a type declaration file, it has no runtime content to load`);
+			}
 			return path;
 		}
 		for (const extension of MODULE_EXTENSIONS) {
-			if (fileExists(path + extension)) {
-				return path + extension;
+			const candidate = path + extension;
+			if (fileExists(candidate) && !isTypeDeclaration(candidate)) {
+				return candidate;
+			}
+		}
+		const base = stripModuleExtension(path);
+		if (base !== null) {
+			for (const extension of MODULE_EXTENSIONS) {
+				if (extension === ".json") {
+					// `./foo.js` 不会是想引 `foo.json`
+					continue;
+				}
+				const candidate = base + extension;
+				if (fileExists(candidate) && !isTypeDeclaration(candidate)) {
+					return candidate;
+				}
 			}
 		}
 		return null;
@@ -149,7 +191,7 @@ namespace jsb
 	function probeIndex(dir) {
 		for (const extension of MODULE_EXTENSIONS) {
 			const index = joinSpec(dir, "index" + extension);
-			if (fileExists(index)) {
+			if (fileExists(index) && !isTypeDeclaration(index)) {
 				return index;
 			}
 		}
@@ -297,7 +339,7 @@ namespace jsb
 		return chain;
 	}
 
-	// 引擎的模块搜索路径（TypeScript 编译产物目录、工程根、res://node_modules）：
+	// 引擎的模块搜索路径（工程根、res://node_modules 以及项目设置里额外加的）：
 	// 只有 C++ 那边知道全貌，装这段脚本之前挂在 globalThis 上。
 	const SEARCH_ROOTS = globalThis.__jsbModuleSearchPaths ?? [];
 
@@ -305,8 +347,7 @@ namespace jsb
 	 * 从引擎的搜索路径起算的裸说明符，比如 `"libs/lib-probe"`、`"tests/test-status.js"`、
 	 * `"papaparse"`（装在 `res://node_modules` 下时）。
 	 *
-	 * 顺序跟搜索路径的次序一致（编译产物目录在前）：同一个说明符在编译产物和源码里都有时，
-	 * 要用编好的那一份。
+	 * 顺序跟搜索路径的次序一致。
 	 */
 	function probeSearchRoots(parentSpec, specifier) {
 		const parentRoot = protocolRoot(parentSpec);
@@ -401,8 +442,14 @@ namespace jsb
 		return null;
 	}
 
-	/** 这个文件按哪种格式读：扩展名 → 包声明的 type → 兜底 commonjs */
+	/**
+	 * 这个文件按哪种格式读：扩展名 → 包声明的 type → 兜底 commonjs。
+	 * 类型声明文件不是模块，返 null。
+	 */
 	function formatOf(spec, packageJsonPath) {
+		if (isTypeDeclaration(spec)) {
+			return null;
+		}
 		const dot = spec.lastIndexOf(".");
 		const format = dot > 0 ? FORMATS[spec.slice(dot)] : undefined;
 		if (format !== undefined) {
@@ -419,11 +466,31 @@ namespace jsb
 		return format === "module" || format === "module-typescript";
 	}
 
-	/** 引擎自带的模块名：它们不靠文件，走引擎的 require */
-	const ENGINE_MODULE_NAMES = ["godot", "godot-jsb"];
+	// 引擎自带的模块：不靠文件，走引擎的 require。
+	// `godot` / `godot-jsb` 这类名字固定的、以及运行时才登记的内置脚本包（`godot.annotations`），
+	// 都由 C++ 那份模块表回答（装这段脚本之前挂在 globalThis 上）。
+	const engineModuleNameQuery = globalThis.__jsbIsEngineModule ?? null;
+	const engineNamedExportsQuery = globalThis.__jsbModuleHasNamedExports ?? null;
 
 	function isEngineModule(specifier) {
-		return ENGINE_MODULE_NAMES.includes(specifier) || specifier.startsWith("node:");
+		if (specifier.startsWith("node:")) {
+			return true;
+		}
+		return engineModuleNameQuery !== null && engineModuleNameQuery(specifier) === true;
+	}
+
+	/**
+	 * 这个引擎模块能不能具名引入。`godot` / `godot-jsb` 的导出对象是引擎现场构造的
+	 * （`godot` 还是按需生成的 Proxy），列不出名字，摊不出稳定的名字表，所以只给默认导出。
+	 * node 的内置模块走 require 就能拿到全部导出，算能具名。
+	 */
+	function isNamedEngineModule(specifier) {
+		if (engineNamedExportsQuery !== null && engineNamedExportsQuery(specifier) === true) {
+			return true;
+		}
+		// node 内置模块的名字表只有加载钩子那侧拿得到（这段脚本要能在没有 node 的 Shadow 环境里跑），
+		// 钩子没装时 `isNodeBuiltin` 还是 null，那时候也不会有 ES 模块来问
+		return moduleApi.isNodeBuiltin !== null && moduleApi.isNodeBuiltin(specifier) === true;
 	}
 
 	/**
@@ -450,7 +517,7 @@ namespace jsb
 		find(specifier, referrer) {
 			return findEntry(referrer, specifier);
 		},
-		/** 这个文件按哪种格式读；文件不存在时返回 null */
+		/** 这个文件按哪种格式读；文件不存在或者不是模块时返回 null */
 		format(spec) {
 			if (!fileExists(spec)) {
 				return null;
@@ -460,6 +527,11 @@ namespace jsb
 		isESModule(format) {
 			return isESModuleFormat(format);
 		},
+		isEngineModule,
+		isNamedEngineModule,
+		isTypeDeclaration,
+		/** node 内置模块（fs、path…）的名字判定，由加载钩子那侧装上来；没装时是 null */
+		isNodeBuiltin: null,
 		// 地址换算要用的东西只有加载钩子那段有（要 node:url），装好之前先当没有
 		urlToSpec: null,
 		specProtocol,
@@ -485,7 +557,7 @@ namespace jsb
 	const urlModule = process.getBuiltinModule("node:url");
 	const nativePath = process.getBuiltinModule("node:path");
 	const moduleMap = globalThis.jsb.node.module;
-	const { specProtocol, specTail } = moduleMap;
+	const { specProtocol, specTail, isEngineModule, isTypeDeclaration } = moduleMap;
 
 	if (typeof nodeModule.registerHooks !== "function") {
 		throw new Error("this Node build does not provide module.registerHooks()");
@@ -553,6 +625,12 @@ namespace jsb
 
 	// 映射表那边碰到 file:// 形态的说明符/引用方时要靠这个换算，补给它
 	moduleMap.urlToSpec = urlToSpec;
+
+	// node 内置模块的名字表（fs、path…）也只有这里拿得到，同样补给映射表：
+	// 这些模块的导出是普通对象，从 ES 模块里具名引入要走得通。
+	// `builtinModules` 里存的名字不带 `node:` 前缀，比对之前先把前缀去掉。
+	moduleMap.isNodeBuiltin = (specifier) => nodeModule.builtinModules.includes(
+			specifier.startsWith("node:") ? specifier.slice("node:".length) : specifier);
 
 	// ---- 从 ES 模块里 import CommonJS / JSON ----
 	//
@@ -643,10 +721,6 @@ namespace jsb
 		},
 	};
 
-	function isEngineModule(specifier) {
-		return specifier === "godot" || specifier === "godot-jsb" || specifier.startsWith("node:");
-	}
-
 	nodeModule.registerHooks({
 		resolve(specifier, context, nextResolve) {
 			// 已经是我们的 URL（引擎把资源路径转成的 file:// 形式）：原样收下，不再猜一次文件
@@ -666,7 +740,13 @@ namespace jsb
 			if (isEngineModule(specifier)) {
 				// 引擎自带的模块（godot / godot-jsb）和 node 内置模块都转给引擎的 require：
 				// node 内置模块在这份构建里只能这么拿（Node 自己认不出自带的内置模块）
-				return { url: ENGINE_MODULE_PREFIX + specifier, shortCircuit: true };
+				const engineURL = ENGINE_MODULE_PREFIX + specifier;
+				// 引用方是 ES 模块、又是个列得出名字的引擎模块：套上那个转发模块，
+				// 不然具名 import 在链接阶段就会被 Node 判成“没这个导出”
+				if (moduleMap.isNamedEngineModule(specifier) && moduleMap.isESModule(moduleMap.format(parentSpec))) {
+					return { url: `${engineURL}${BRIDGE_SUFFIX}`, format: "module", shortCircuit: true };
+				}
+				return { url: engineURL, shortCircuit: true };
 			}
 			const entry = moduleMap.find(specifier, parentSpec);
 			if (entry === null) {
@@ -681,16 +761,20 @@ namespace jsb
 			return { url: targetURL, shortCircuit: true };
 		},
 		load(url, context, nextLoad) {
+			if (url.endsWith(BRIDGE_SUFFIX)) {
+				const target = url.slice(0, -BRIDGE_SUFFIX.length);
+				// 转发模块的 targets 既可能是资源地址（从 ES 模块里引 CommonJS / JSON），也可能是引擎模块名
+				const targetName = target.startsWith(ENGINE_MODULE_PREFIX)
+						? target.slice(ENGINE_MODULE_PREFIX.length)
+						: urlToSpec(target);
+				if (targetName === null) {
+					throw new Error(`GodotJS: cannot tell which module this bridge points at: ${url}`);
+				}
+				return { format: "module", source: bridgeSource(targetName), shortCircuit: true };
+			}
 			if (url.startsWith(ENGINE_MODULE_PREFIX)) {
 				const name = url.slice(ENGINE_MODULE_PREFIX.length);
 				return { format: "commonjs", source: `module.exports = globalThis.require(${JSON.stringify(name)});`, shortCircuit: true };
-			}
-			if (url.endsWith(BRIDGE_SUFFIX)) {
-				const target = urlToSpec(url.slice(0, -BRIDGE_SUFFIX.length));
-				if (target === null) {
-					throw new Error(`GodotJS: cannot tell which module this bridge points at: ${url}`);
-				}
-				return { format: "module", source: bridgeSource(target), shortCircuit: true };
 			}
 			const spec = urlToSpec(url);
 			if (spec === null) {
@@ -698,6 +782,9 @@ namespace jsb
 			}
 			if (!fileExists(spec)) {
 				throw new Error(`GodotJS: no such module file: ${spec}`);
+			}
+			if (isTypeDeclaration(spec)) {
+				throw new Error(`GodotJS: ${spec} is a type declaration file, it has no runtime code to load`);
 			}
 			// 格式在 resolve 里就定了，Node 递过来的就是这个值；只有它没递过来
 			// （比如直接拿一个地址去 require）才自己算一遍
@@ -757,6 +844,40 @@ namespace jsb
             }
             return false;
         }
+        /** 脚本问某个名字是不是引擎登记的模块（不靠文件的那些：`godot`、内置脚本包） */
+        void is_engine_module_name(const v8::FunctionCallbackInfo<v8::Value>& info)
+        {
+            v8::Isolate* isolate = info.GetIsolate();
+            const v8::Local<v8::Context> context = isolate->GetCurrentContext();
+            Environment* env = Environment::wrap(context);
+            if (env == nullptr || info.Length() < 1 || !info[0]->IsString())
+            {
+                info.GetReturnValue().Set(false);
+                return;
+            }
+            const v8::HandleScope handle_scope(isolate);
+            const String name = impl::Helper::to_string(isolate, info[0]);
+            info.GetReturnValue().Set(env->find_module_loader(name) != nullptr);
+        }
+
+        /**
+         * 脚本问某个引擎模块能不能具名引入（导出表的属性名列得出）。
+         * `godot`、`godot-jsb` 返 false：它们的导出对象是运行时现造的，ES 模块链接阶段列不全名字。
+         */
+        void module_has_named_exports(const v8::FunctionCallbackInfo<v8::Value>& info)
+        {
+            v8::Isolate* isolate = info.GetIsolate();
+            const v8::Local<v8::Context> context = isolate->GetCurrentContext();
+            Environment* env = Environment::wrap(context);
+            if (env == nullptr || info.Length() < 1 || !info[0]->IsString())
+            {
+                info.GetReturnValue().Set(false);
+                return;
+            }
+            const v8::HandleScope handle_scope(isolate);
+            const String name = impl::Helper::to_string(isolate, info[0]);
+            info.GetReturnValue().Set(env->module_has_named_exports(name));
+        }
     } // namespace
 
     bool install_node_module_hooks(Environment* p_env)
@@ -764,11 +885,20 @@ namespace jsb
         v8::Isolate* isolate = p_env->get_isolate();
         const v8::Local<v8::Context> context = p_env->get_context();
 
-        // 说明符的搜索路径：编译产物目录只有 C++ 这边知道，项目设置里额外加的也是，
-        // 装脚本之前一并挂上去（顺序就是查找顺序，编译产物在前）
+        const v8::Local<v8::Function> is_engine_module = JSB_NEW_FUNCTION(context, is_engine_module_name, {});
+        context->Global()
+                ->Set(context, impl::Helper::new_string_ascii(isolate, "__jsbIsEngineModule"), is_engine_module)
+                .Check();
+
+        const v8::Local<v8::Function> has_named_exports = JSB_NEW_FUNCTION(context, module_has_named_exports, {});
+        context->Global()
+                ->Set(context, impl::Helper::new_string_ascii(isolate, "__jsbModuleHasNamedExports"), has_named_exports)
+                .Check();
+
+        // 说明符的搜索路径（工程根、res://node_modules、项目设置里额外加的），
+        // 装脚本之前一并挂上去（顺序就是查找顺序）
         const PackedStringArray search_roots = [&]() {
             PackedStringArray roots;
-            roots.push_back(internal::Settings::get_jsb_out_res_path());
             roots.push_back("res://");
             roots.push_back("res://node_modules");
             roots.append_array(internal::Settings::get_additional_search_paths());

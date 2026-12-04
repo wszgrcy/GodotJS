@@ -21,7 +21,6 @@ private:
     Button* generate_types_button_ = nullptr;
     Button* install_project_files_button_;
     Label* install_project_files_hint_label_;
-    Button* start_tsc_button_ = nullptr;
 
     ItemList* candidate_list_;
 
@@ -47,7 +46,6 @@ protected:
     void _gc_pressed();
     void _generate_types_pressed();
     void _install_project_files_pressed();
-    void _start_tsc_pressed();
     void _notification(int p_what);
     void _show_candidates(const Vector<String>& p_items);
     void _backlog_flush();
@@ -58,7 +56,6 @@ protected:
     jsb::JSValueMove eval_source(const String& p_code);
     String encode_string(const String& p_text);
     void check_install();
-    void check_tsc();
 
 public:
     GodotJSREPL();

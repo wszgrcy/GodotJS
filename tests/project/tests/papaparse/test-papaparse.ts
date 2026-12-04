@@ -1,9 +1,9 @@
-import { FileAccess, Node } from "godot";
+import gd from "godot";
 import Papa from "papaparse";
 
-export default class TestPapaparse extends Node {
+export default class TestPapaparse extends gd.Node {
     _ready() {
-        const file = FileAccess.open("res://config/test.notcsv", FileAccess.ModeFlags.READ);
+        const file = gd.FileAccess.open("res://config/test.notcsv", gd.FileAccess.ModeFlags.READ);
         console.assert(file !== null);
         if (file) {
             let fileContent: string = "";

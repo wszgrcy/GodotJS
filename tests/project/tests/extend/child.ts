@@ -1,6 +1,6 @@
-import { Node } from "godot";
+import gd from "godot";
 
-export default class Child extends Node {
+export default class Child extends gd.Node {
     _ready() {
         console.log("Child ready");
     }

@@ -3,8 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const godot = require("godot");
 
 // 判负靠这行 sentinel：跑测试的一方要求输出里出现 COMPLETED，并且一旦出现 FAILED 就判失败。
-// 这个脚本是手写的 `.js`，拿不到 `test-status`（那是 `.ts` 的编译产物，产物路径在 .godot 下），
-// 所以这里自己写一份最小版本。
+// 这里自己写一份最小版本，让这个文件不依赖其它测试模块。
 const FAILURE_SENTINEL = "GODOTJS_TEST_PROJECT_FAILED";
 const FIXTURES = "res://tests/node-loader";
 
@@ -174,12 +173,34 @@ class TestNodeLoader extends godot.Node {
 				() => nodeRequire(`${FIXTURES}/fx-area.ts`).tag, "ts-from-res");
 			expectNoThrow("require .ts 两次拿到的是同一个模块",
 				() => nodeRequire(`${FIXTURES}/fx-area.ts`) === nodeRequire(`${FIXTURES}/fx-area.ts`), true);
-			// 类型剥离只剥不转译：enum 要转译才能跑，这里必须报 Node 的原话，我们不兜
+			// 类型剥离只剥不转译：enum / 装饰器要转译才能跑，这里必须报 Node 的原话，我们不兜
 			expectThrowsIncluding("require 用 enum 的 .ts",
 				() => nodeRequire(`${FIXTURES}/fx-enum.ts`), "strip-only mode");
+			expectThrowsIncluding("require 用装饰器的 .ts",
+				() => nodeRequire(`${FIXTURES}/fx-deco.ts`), "Invalid or unexpected token");
 
+			// `godot` 模块的导出表是运行时现造的（类按需生成），ES 模块的具名 import 在链接阶段就列不出名字，
+			// 只保证默认导入。具名 import 的报错见 tests/esm/godot_named.mjs，这里守 .ts 这一侧。
+			expectNoThrow(".ts 里默认导入 godot 模块（引擎自带类）",
+				() => nodeRequire(`${FIXTURES}/fx-godot-esm.ts`).className, "Node");
+			expectNoThrow("GodotJS 的 require 读带类型标注的 .ts",
+				() => require("res://tests/node-loader/fx-godot-esm.ts").className, "Node");
+
+			expectNoThrow("ESM 具名 import node 内置模块", () => nodeRequire(`${FIXTURES}/fx-node-builtin.mjs`).type, "function");
 			expectNoThrow("require .mjs 的 perimeter()",
 				() => nodeRequire(`${FIXTURES}/fx-shape.mjs`).perimeter({ w: 3, h: 4 }), 14);
+			// 产物目录不再是搜索路径，`.ts` 源码与 `.js` 一样能被无后缀、带后缀两种说明符命中
+			// 无后缀的裸说明符（从引擎的搜索路径起算）也要能命中 `.ts` 源文件
+			expectNoThrow("无后缀的裸说明符命中 .ts 源文件",
+				() => require("libs/lib-probe").default.name, "LibProbe");
+			// TypeScript 工程里 `./fx-area.js` 常常指的是 `fx-area.ts`（以前由 tsc 编译时改回来）
+			expectNoThrow("写 `.js` 后缀的说明符命中 `.ts`",
+				() => nodeRequire(`${FIXTURES}/fx-import-spec.ts`).fromJsSpec, "ts-from-res");
+			// 类型声明文件里只有 declare，没有运行期内容：加载它要报出原因，不能剥完类型跑一个空模块
+			expectThrowsIncluding("require .d.ts 声明文件",
+				() => nodeRequire(`${FIXTURES}/fx-types.d.ts`), "type declaration file");
+			expect("引擎不把 .d.ts 当脚本资源",
+				String(godot.ResourceLoader.exists(`${FIXTURES}/fx-types.d.ts`)), "false");
 
 			// 目录里没有 package.json 声明 "type": "module"，所以 .js 按 CommonJS 解释
 			expectNoThrow("require CommonJS 的 .js",

@@ -14,7 +14,6 @@ def get_opts(platform):
 
     return [
         BoolVariable("skip_js_runtime", "Skip building GodotJS JavaScript runtime files", False),
-        BoolVariable("use_typescript", "Build with typescript support (enabled by default)", True),
         PathVariable("jsb_node_dir", "Directory holding the prebuilt Node.js bundle the engine builds against (include/node plus <platform>.<arch>.release)", "", PathVariable.PathAccept),
     ]
 

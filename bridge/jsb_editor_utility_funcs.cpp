@@ -1298,46 +1298,6 @@ namespace jsb
         info.GetReturnValue().Set(resolver->GetPromise());
     }
 
-    static void _cleanup_invalid_files(const v8::FunctionCallbackInfo<v8::Value>& info)
-    {
-        v8::Isolate* isolate = info.GetIsolate();
-
-        GodotJSEditorPlugin* editor_plugin = GodotJSEditorPlugin::get_singleton();
-
-        if (editor_plugin == nullptr)
-        {
-            jsb_throw(isolate, "editor plugin unavailable");
-            return;
-        }
-
-        v8::HandleScope handle_scope(isolate);
-
-        auto context = isolate->GetCurrentContext();
-        auto result = v8::Promise::Resolver::New(context);
-
-        if (result.IsEmpty())
-        {
-            jsb_throw(isolate, "Failed to setup promise");
-            return;
-        }
-
-        auto resolver = result.ToLocalChecked();
-
-        editor_plugin->cleanup_invalid_files([&](auto success)
-        {
-            if (success)
-            {
-                resolver->Resolve(context, v8::Undefined(isolate));
-            }
-            else
-            {
-                resolver->Reject(context, impl::Helper::new_string_ascii(isolate, "Failed to cleanup invalid files"));
-            }
-        });
-
-        info.GetReturnValue().Set(resolver->GetPromise());
-    }
-
     void EditorUtilityFuncs::expose(v8::Isolate* isolate, v8::Local<v8::Context> context, v8::Local<v8::Object> jsb_obj)
     {
         v8::Local<v8::Object> editor_obj = v8::Object::New(isolate);
@@ -1354,7 +1314,6 @@ namespace jsb
         editor_obj->Set(context, impl::Helper::new_string_ascii(isolate, "install_project_files"), JSB_NEW_FUNCTION(context, _install_project_files, {})).Check();
         editor_obj->Set(context, impl::Helper::new_string_ascii(isolate, "install_static_types"), JSB_NEW_FUNCTION(context, _install_static_types, {})).Check();
         editor_obj->Set(context, impl::Helper::new_string_ascii(isolate, "generate_types"), JSB_NEW_FUNCTION(context, _generate_types, {})).Check();
-        editor_obj->Set(context, impl::Helper::new_string_ascii(isolate, "cleanup_invalid_files"), JSB_NEW_FUNCTION(context, _cleanup_invalid_files, {})).Check();
 #ifdef GODOT_VERSION_DOCS_URL // 4.5+ or GDExtension
         editor_obj->Set(context, impl::Helper::new_string_ascii(isolate, "VERSION_DOCS_URL"), impl::Helper::new_string(isolate, GODOT_VERSION_DOCS_URL)).Check();
 #else
@@ -1390,7 +1349,6 @@ namespace jsb
         editor_obj->Set(context, impl::Helper::new_string_ascii(isolate, "install_project_files"), editor_only).Check();
         editor_obj->Set(context, impl::Helper::new_string_ascii(isolate, "install_static_types"), editor_only).Check();
         editor_obj->Set(context, impl::Helper::new_string_ascii(isolate, "generate_types"), editor_only).Check();
-        editor_obj->Set(context, impl::Helper::new_string_ascii(isolate, "cleanup_invalid_files"), editor_only).Check();
         editor_obj->Set(context, impl::Helper::new_string_ascii(isolate, "VERSION_DOCS_URL"), impl::Helper::new_string_ascii(isolate, "")).Check();
     }
 }

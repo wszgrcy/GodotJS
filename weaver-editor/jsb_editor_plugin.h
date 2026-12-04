@@ -54,8 +54,6 @@ private:
     Vector<jsb::weaver::InstallFileInfo> install_files_;
     InstallGodotJSPresetConfirmationDialog* confirm_dialog_;
 
-    std::shared_ptr<jsb::internal::Process> tsc_;
-
     void _on_scene_saved(const String& p_path);
     void _on_resource_saved(const Ref<Resource>& p_resource);
     void _generate_imported_resource_dts(const Vector<String>& p_resources);
@@ -88,10 +86,6 @@ public:
     GodotJSEditorPlugin();
     virtual ~GodotJSEditorPlugin() override;
 
-    void start_tsc_watch();
-    bool is_tsc_watching();
-    void kill_tsc();
-
     void remove_obsolete_files();
     bool verify_ts_project() const;
     void _ignore_node_modules();
@@ -101,19 +95,14 @@ public:
 
     static void generate_types(std::function<void(bool)> complete = {}, bool skip_static_types = false);
     static void try_install_project_files(std::function<void(bool)> complete = {}, bool force = false);
-    static void cleanup_invalid_files(std::function<void(bool)> complete = {});
     static void install_static_types(std::function<void(bool)> complete = {});
 
     static void generate_all_scene_nodes_types();
     static void generate_all_resource_types();
     static void ignore_node_modules();
-    static void collect_invalid_files(Vector<String>& r_invalid_files);
-    static void collect_invalid_files(const String& p_path, Vector<String>& r_invalid_files);
     static void install_project_files(std::function<void(bool)> complete, const Vector<jsb::weaver::InstallFileInfo>& p_files);
     static bool is_preset_source_valid(const String& p_filename) { return get_preset_source(p_filename).is_valid(); }
     static jsb::internal::PresetSource get_preset_source(const String& p_filename);
-
-    static void ensure_tsc_installed();
 
     /**
      * return true if everything is identical to the expected version.

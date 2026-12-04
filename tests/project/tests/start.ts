@@ -1,4 +1,4 @@
-import { Node, PackedScene, ResourceLoader } from "godot";
+import gd from "godot";
 import {
 	getActiveAsyncTestCount,
 	hasActiveAsyncTests,
@@ -11,7 +11,7 @@ const SCENE_SETTLE_DELAY_MS = 100;
 const ASYNC_TEST_DRAIN_TIMEOUT_MS = 20000;
 const ASYNC_TEST_DRAIN_POLL_MS = 10;
 
-export default class Start extends Node {
+export default class Start extends gd.Node {
     async _ready() {
         try {
             const scenes = [
@@ -33,8 +33,8 @@ export default class Start extends Node {
                 }
                 console.log("Loading scene", scene);
 
-                const loadedScene = ResourceLoader.load(scene);
-                if (!(loadedScene instanceof PackedScene)) {
+                const loadedScene = gd.ResourceLoader.load(scene);
+                if (!(loadedScene instanceof gd.PackedScene)) {
                     throw new Error(`failed to load PackedScene: ${scene}`);
                 }
                 const sceneAsNode = loadedScene.instantiate();

@@ -304,8 +304,8 @@ namespace jsb
 
     void ScriptClassInfo::instantiate(Environment* p_env, const StringName& p_module_id, const v8::Local<v8::Object>& p_self)
     {
-        const String source_path = internal::PathUtil::convert_javascript_path(p_module_id);
-        const Ref<GodotJSScript> script = ResourceLoader::load(source_path);
+        // 模块 id 就是脚本的资源路径，引的就是自己那份 Script
+        const Ref<GodotJSScript> script = ResourceLoader::load(p_module_id);
         if (script.is_valid())
         {
             jsb_unused(script->can_instantiate()); // make it loaded immediately

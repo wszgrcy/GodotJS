@@ -2,6 +2,7 @@
 
 #include "jsb_script_language.h"
 #include "jsb_script.h"
+#include "modules/GodotJS/internal/jsb_path_util.h"
 
 namespace
 {
@@ -9,9 +10,7 @@ namespace
     {
         return false
 #if JSB_EXCLUDE_WORKER_RES_SCRIPTS
-#   if JSB_USE_TYPESCRIPT
         || p_path.ends_with(".worker." JSB_TYPESCRIPT_EXT)
-#   endif
         || p_path.ends_with(".worker." JSB_JAVASCRIPT_EXT)
         || p_path.ends_with(".worker." JSB_COMMONJS_EXT)
         || p_path.ends_with(".worker." JSB_MODULE_EXT)
@@ -23,9 +22,7 @@ namespace
     {
         return false
 #if JSB_EXCLUDE_TEST_RES_SCRIPTS
-#   if JSB_USE_TYPESCRIPT
         || p_path.ends_with(".test." JSB_TYPESCRIPT_EXT)
-#   endif
         || p_path.ends_with(".test." JSB_JAVASCRIPT_EXT)
         || p_path.ends_with(".test." JSB_COMMONJS_EXT)
         || p_path.ends_with(".test." JSB_MODULE_EXT)
@@ -71,7 +68,12 @@ Ref<Resource> ResourceFormatLoaderGodotJSScript::load(const String& p_path, cons
         return {};
     }
 #endif
-    jsb_check(p_path.ends_with(JSB_TYPESCRIPT_EXT) || p_path.ends_with(JSB_JAVASCRIPT_EXT) || p_path.ends_with(JSB_COMMONJS_EXT) || p_path.ends_with(JSB_MODULE_EXT));
+    if (!jsb::internal::PathUtil::is_recognized_script_extension(p_path))
+    {
+        // `.d.ts` 只存放类型声明，没有运行期内容，不是脚本资源
+        if (r_error) *r_error = ERR_FILE_UNRECOGNIZED;
+        return {};
+    }
 
     // in case `node_modules` is not ignored (which is not expected though), we do not want any GodotJSScript to be generated from it.
     if (p_path.begins_with("res://node_modules"))
@@ -80,8 +82,8 @@ Ref<Resource> ResourceFormatLoaderGodotJSScript::load(const String& p_path, cons
         return {};
     }
 
-    // ignore DTS files, and worker scripts if they end with `.worker.js/ts`
-    if (p_path.ends_with("." JSB_DTS_EXT) || is_worker_script(p_path) || is_test_script(p_path))
+    // worker / test 脚本不进资源表（文件名后缀形如 `.worker.ts`、`.test.js`）
+    if (is_worker_script(p_path) || is_test_script(p_path))
     {
         JSB_LOG(VeryVerbose, "excluding script resource %s", p_path);
         if (r_error) *r_error = ERR_FILE_UNRECOGNIZED;
@@ -129,9 +131,7 @@ Ref<Resource> ResourceFormatLoaderGodotJSScript::load(const String& p_path, cons
 
 void ResourceFormatLoaderGodotJSScript::get_recognized_extensions(List<String>* p_extensions) const
 {
-#if JSB_USE_TYPESCRIPT
     p_extensions->push_back(JSB_TYPESCRIPT_EXT);
-#endif
     p_extensions->push_back(JSB_JAVASCRIPT_EXT);
     p_extensions->push_back(JSB_COMMONJS_EXT);
     p_extensions->push_back(JSB_MODULE_EXT);
@@ -142,15 +142,26 @@ bool ResourceFormatLoaderGodotJSScript::handles_type(const String& p_type) const
     return p_type == "Script" || p_type == jsb_typename(GodotJSScript);
 }
 
+// 这个路径是不是本加载器负责的资源。`.d.ts` 的后缀也算在 "ts" 里，
+// 但它只有类型声明，没有运行期内容，不能当脚本资源。
+bool ResourceFormatLoaderGodotJSScript::recognize_path(const String& p_path, const String& p_for_type) const
+{
+    if (!jsb::internal::PathUtil::is_recognized_script_extension(p_path))
+    {
+        return false;
+    }
+    return ResourceFormatLoader::recognize_path(p_path, p_for_type);
+}
+
 String ResourceFormatLoaderGodotJSScript::get_resource_type(const String& p_path) const
 {
+    if (!jsb::internal::PathUtil::is_recognized_script_extension(p_path))
+    {
+        return "";
+    }
     const String el = p_path.get_extension().to_lower();
 
-#if JSB_USE_TYPESCRIPT
     if (el == JSB_TYPESCRIPT_EXT || el == JSB_JAVASCRIPT_EXT || el == JSB_COMMONJS_EXT || el == JSB_MODULE_EXT)
-#else
-    if (el == JSB_JAVASCRIPT_EXT || el == JSB_COMMONJS_EXT || el == JSB_MODULE_EXT)
-#endif // JSB_USE_TYPESCRIPT
     {
         return !is_worker_script(p_path) && !is_test_script(p_path)
             ? jsb_typename(GodotJSScript)

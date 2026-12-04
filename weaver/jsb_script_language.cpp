@@ -310,9 +310,8 @@ void GodotJSScriptLanguage::reload_tool_script(const Ref<Script>& p_script, bool
 
 void GodotJSScriptLanguage::get_recognized_extensions(List<String>* p_extensions) const
 {
-#if JSB_USE_TYPESCRIPT
+    // `.ts` 与 `.js` 同构：都是直接运行、直接挂在节点上的脚本源文件。
     p_extensions->push_back(JSB_TYPESCRIPT_EXT);
-#endif
     p_extensions->push_back(JSB_JAVASCRIPT_EXT);
     p_extensions->push_back(JSB_COMMONJS_EXT);
     p_extensions->push_back(JSB_MODULE_EXT);
@@ -329,9 +328,9 @@ String GodotJSScriptLanguage::get_global_class_name(const String& p_path, String
     // So, we can not load the script module in-place because `get_global_class_name` could be called from EditorFileSystem (background) scan.
     // And for simplicity, we use regex to extract the class name from the source code instead of using ANTLR or similar.
     // Please follow the rules of the class name declaration in the source code.
-    //     * .ts files: `export default class ClassName extends BaseClassName`
-    //     * .js / .cjs files (CommonJS 产物): `class ClassName extends BaseClassName` and `exports.default = ClassName` (with or without `;`)
-    //     * .mjs files (原生 ESM 产物): 与 .ts 同形，`export default class ClassName extends BaseClassName`
+    //     * `.ts` 源文件: `export default class ClassName extends BaseClassName`
+    //     * `.js` / `.cjs`（CommonJS 写法）: `class ClassName extends BaseClassName` and `exports.default = ClassName` (with or without `;`)
+    //     * `.mjs`（原生 ESM）: 与 .ts 同形，`export default class ClassName extends BaseClassName`
     //     * 打包器（esbuild 等）产出的 .mjs: `var ClassName = class extends BaseClassName {}` + `export { ClassName as default }`
     //
     // 基类可以写成限定名（`extends gd.Node3D`），只取最后一段。
@@ -347,7 +346,31 @@ String GodotJSScriptLanguage::get_global_class_name(const String& p_path, String
     }
 
     const String source = file_access->get_as_utf8_string();
-    if (jsb::internal::PathUtil::is_recognized_javascript_extension(p_path))
+
+    // `.d.ts` 里只有类型声明，里面出现的 class 不是可运行的脚本类，不参与全局类登记。
+    if (p_path.ends_with("." JSB_DTS_EXT))
+    {
+        return String();
+    }
+
+    // `.ts` 与 `.js` / `.cjs` / `.mjs` 现在都是源文件，但类声明的写法不同，按扩展名分别匹配。
+    if (p_path.ends_with("." JSB_TYPESCRIPT_EXT))
+    {
+        jsb_check(!ts_class_name_matcher_.is_null());
+
+        Ref<RegExMatch> match = ts_class_name_matcher_->search(source);
+        if (match.is_valid() && match->get_group_count() == 4)
+        {
+#if GODOT_4_4_OR_NEWER
+            if (r_is_tool) *r_is_tool = match->get_string(1).size() > 0;
+#endif
+
+            const String class_name = match->get_string(2);
+            if (r_base_type) *r_base_type = match->get_string(4);
+            return class_name;
+        }
+    }
+    else if (jsb::internal::PathUtil::is_recognized_script_extension(p_path))
     {
         // check if the class id defined in a single line (export default class ClassName extends BaseClassName)
         jsb_check(!js_class_name_matcher1_.is_null());
@@ -378,7 +401,7 @@ String GodotJSScriptLanguage::get_global_class_name(const String& p_path, String
             return class_name;
         }
 
-        // 原生 ESM 产物（`.mjs`，以及 package.json 里 type:module 的 `.js`）里没有 `exports.default`，
+        // 原生 ESM（`.mjs`，以及 package.json 里 type:module 的 `.js`）里没有 `exports.default`，
         // 类声明的形状与 .ts 相同，所以复用同一条正则。
         // 必须放在两条 CommonJS 正则之后：CommonJS 产物里不会出现 `export default class`，
         // 先后顺序不会让两种模块格式互相误判。
@@ -409,23 +432,6 @@ String GodotJSScriptLanguage::get_global_class_name(const String& p_path, String
                 if (r_base_type) *r_base_type = base_match->get_string(1);
                 return class_name;
             }
-        }
-    }
-    else
-    {
-        // hope it's a typescript file
-        jsb_check(!ts_class_name_matcher_.is_null());
-
-        Ref<RegExMatch> match =  ts_class_name_matcher_->search(source);
-        if (match.is_valid() && match->get_group_count() == 4)
-        {
-#if GODOT_4_4_OR_NEWER
-            if (r_is_tool) *r_is_tool = match->get_string(1).size() > 0;
-#endif
-
-            const String class_name = match->get_string(2);
-            if (r_base_type) *r_base_type = match->get_string(4);
-            return class_name;
         }
     }
     return {};
@@ -509,7 +515,7 @@ bool GodotJSScriptLanguage::is_global_class_generic(const String &p_path) const
 
     const String source = file_access->get_as_utf8_string();
 
-    if (jsb::internal::PathUtil::is_recognized_javascript_extension(p_path))
+    if (jsb::internal::PathUtil::is_recognized_script_extension(p_path))
     {
         return false;
     }

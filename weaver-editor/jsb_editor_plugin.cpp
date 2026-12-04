@@ -17,7 +17,6 @@ enum
 {
     MENU_ID_INSTALL_PROJECT_FILES,
     MENU_ID_GENERATE_TYPES,
-    MENU_ID_CLEANUP_INVALID_FILES,
 };
 
 namespace
@@ -108,7 +107,6 @@ void GodotJSEditorPlugin::_on_menu_pressed(int p_what)
     {
     case MENU_ID_INSTALL_PROJECT_FILES: try_install_project_files(); break;
     case MENU_ID_GENERATE_TYPES: generate_types(); break;
-    case MENU_ID_CLEANUP_INVALID_FILES: cleanup_invalid_files(); break;
     default: break;
     }
 }
@@ -123,8 +121,6 @@ GodotJSEditorPlugin::GodotJSEditorPlugin()
     add_tool_submenu_item(TTR("GodotJS"), menu);
     menu->add_item(TTR("Install Project Files"), MENU_ID_INSTALL_PROJECT_FILES);
     menu->add_item(TTR("Generate Types"), MENU_ID_GENERATE_TYPES);
-    menu->add_separator();
-    menu->add_item(TTR("Cleanup Invalid Files"), MENU_ID_CLEANUP_INVALID_FILES);
     menu->connect("id_pressed", callable_mp(this, &GodotJSEditorPlugin::_on_menu_pressed));
 
     confirm_dialog_ = memnew(InstallGodotJSPresetConfirmationDialog);
@@ -135,11 +131,7 @@ GodotJSEditorPlugin::GodotJSEditorPlugin()
     add_control_to_bottom_panel(memnew(GodotJSDockedPanel), TTR("GodotJS"));
 
     // config files
-#if JSB_USE_TYPESCRIPT
     add_install_file({ "tsconfig.json", "res://", jsb::weaver::CH_TYPESCRIPT | jsb::weaver::CH_REPLACE_VARS });
-#else
-    add_install_file({ "jsconfig.json", "res://", jsb::weaver::CH_JAVASCRIPT | jsb::weaver::CH_REPLACE_VARS });
-#endif
     add_install_file({ "package.json", "res://", jsb::weaver::CH_TYPESCRIPT | jsb::weaver::CH_CREATE_ONLY });
     add_install_file({ ".gdignore", "res://node_modules", jsb::weaver::CH_TYPESCRIPT | jsb::weaver::CH_GDIGNORE | jsb::weaver::CH_NODE_MODULES });
     add_install_file({ ".gdignore", "res://" JSB_TYPE_ROOT, jsb::weaver::CH_TYPESCRIPT | jsb::weaver::CH_GDIGNORE | jsb::weaver::CH_D_TS });
@@ -166,11 +158,6 @@ GodotJSEditorPlugin::GodotJSEditorPlugin()
 
 GodotJSEditorPlugin::~GodotJSEditorPlugin()
 {
-    if (tsc_)
-    {
-        tsc_->stop();
-        tsc_.reset();
-    }
     JSB_LOG(VeryVerbose, "~GodotJSEditorPlugin");
 }
 
@@ -360,11 +347,7 @@ Error GodotJSEditorPlugin::apply_file(const jsb::weaver::InstallFileInfo &p_file
 #else
         parsed.parse_utf8(data, (int) size);
 #endif
-        parsed = parsed.replacen("__OUT_DIR__", jsb::internal::Settings::get_jsb_out_dir_name());
-        parsed = parsed.replacen("__BUILD_INFO_FILE__", jsb::internal::Settings::get_tsbuildinfo_path());
-        parsed = parsed.replacen("__SRC_DIR__", "../../../");  // locate typescripts at the project root path for better dev experience
-        parsed = parsed.replacen("__NEW_LINE__", "crlf");
-        parsed = parsed.replacen("__MODULE__", "node16"); // CommonJS with sane ESM default import handling
+        parsed = parsed.replacen("__MODULE__", "node16"); // 带合理默认导出处理的 CommonJS 模块格式
         parsed = parsed.replacen("__TYPE_ROOTS__", String(",").join({ R"("./node_modules/@types")", "\"./" JSB_TYPE_ROOT "\"" }));
         outfile->store_string(parsed);
     }
@@ -388,7 +371,7 @@ Error GodotJSEditorPlugin::apply_file(const jsb::weaver::InstallFileInfo &p_file
 
 void GodotJSEditorPlugin::on_successfully_installed()
 {
-    const String toast_message = TTR("TS project installed, write your ts code in the project and compile with tsc command under the project root directory.");
+    const String toast_message = TTR("TS project installed, write your ts code in the project and run the game directly, no compilation step needed.");
     EditorToaster::get_singleton()->popup_str(toast_message, EditorToaster::SEVERITY_INFO);
 }
 
@@ -502,7 +485,6 @@ void GodotJSEditorPlugin::install_project_files(std::function<void(bool)> comple
 {
     if (!install_files(p_files)) return;
     load_editor_entry_module();
-    ensure_tsc_installed();
     on_successfully_installed();
     generate_types(complete);
 }
@@ -517,40 +499,6 @@ void GodotJSEditorPlugin::ignore_node_modules()
     if (GodotJSEditorPlugin* editor_plugin = GodotJSEditorPlugin::get_singleton())
     {
         editor_plugin->_ignore_node_modules();
-    }
-}
-
-void GodotJSEditorPlugin::collect_invalid_files(Vector<String>& r_invalid_files)
-{
-    collect_invalid_files(jsb::internal::Settings::get_jsb_out_res_path(), r_invalid_files);
-}
-
-void GodotJSEditorPlugin::collect_invalid_files(const String& p_path, Vector<String>& r_invalid_files)
-{
-    const Ref<DirAccess> dir = DirAccess::open(p_path);
-    if (dir.is_null()) return;
-
-    dir->list_dir_begin();
-    String it = dir->_get_next();
-    while (it != "")
-    {
-        const String it_path = p_path.path_join(it);
-        if (dir->current_is_dir())
-        {
-            collect_invalid_files(it_path, r_invalid_files);
-        }
-        else
-        {
-            if (!(it_path.ends_with("." JSB_JAVASCRIPT_EXT) || it_path.ends_with("." JSB_COMMONJS_EXT) || it_path.ends_with("." JSB_MODULE_EXT)) || !FileAccess::exists(jsb::internal::PathUtil::convert_javascript_path(it_path)))
-            {
-                // invalid if it's not a source map file, or no corresponding .js file exist
-                if (!it_path.ends_with("." JSB_JAVASCRIPT_EXT ".map") || !FileAccess::exists(it_path.substr(0, it_path.length() - 4)))
-                {
-                    r_invalid_files.append(it_path);
-                }
-            }
-        }
-        it = dir->_get_next();
     }
 }
 
@@ -787,24 +735,6 @@ void GodotJSEditorPlugin::try_install_project_files(std::function<void(bool)> co
     }
 }
 
-void GodotJSEditorPlugin::cleanup_invalid_files(std::function<void(bool)> complete)
-{
-    int deleted_num = 0;
-    Vector<String> invalid_files;
-    collect_invalid_files(invalid_files);
-    for (const String& invalid_file: invalid_files)
-    {
-        deleted_num += delete_file(invalid_file);
-        deleted_num += delete_file(invalid_file + ".map");
-    }
-    JSB_LOG(Log, "%d files were deleted", deleted_num);
-
-    if (complete)
-    {
-        complete(true);
-    }
-}
-
 void GodotJSEditorPlugin::get_all_scenes(EditorFileSystemDirectory* p_dir, Vector<String>& r_list)
 {
     for (int i = 0; i < p_dir->get_file_count(); i++)
@@ -1033,66 +963,8 @@ void GodotJSEditorPlugin::_on_confirm_overwrite()
     }, confirm_dialog_->pending_installs_);
 }
 
-bool GodotJSEditorPlugin::is_tsc_watching()
-{
-    return tsc_ && tsc_->is_running();
-}
-
-void GodotJSEditorPlugin::start_tsc_watch()
-{
-    if (tsc_ && tsc_->is_running())
-    {
-        JSB_LOG(Error, "tsc is already running, please stop it before starting a new one.");
-        return;
-    }
-    if (!FileAccess::exists("res://node_modules/typescript/bin/tsc"))
-    {
-        JSB_LOG(Error, "typescript not installed propertly, please run 'npm i' to install all essential npm packages at first.");
-        return;
-    }
-
-    List<String> args;
-    args.push_back("./node_modules/typescript/bin/tsc");
-    args.push_back("-w");
-
-#ifdef WINDOWS_ENABLED
-    const String exe_path = "node.exe";
-#else
-    //TODO not tested
-    const String exe_path = "node";
-#endif
-    //TODO no console output in this way, implement pipes here
-    tsc_ = jsb::internal::Process::create("tsc", exe_path, args);
-    if (!tsc_ || !tsc_->is_running())
-    {
-        kill_tsc();
-        JSB_LOG(Error, "failed to start tsc process");
-        return;
-    }
-    JSB_LOG(Verbose, "tsc watching...");
-}
-
-void GodotJSEditorPlugin::kill_tsc()
-{
-    if (tsc_)
-    {
-        tsc_->stop();
-        tsc_.reset();
-    }
-
-}
-
 GodotJSEditorPlugin* GodotJSEditorPlugin::get_singleton()
 {
     // we'd better not rely on EditorNode for better compat (e.g. gdextension build)
     return singleton_;
-}
-
-void GodotJSEditorPlugin::ensure_tsc_installed()
-{
-    GodotJSScriptLanguage* lang = GodotJSScriptLanguage::get_singleton();
-    jsb_check(lang);
-
-    Error err;
-    lang->eval_source(R"--(require("jsb.editor.main").run_npm_install())--", err);
 }

@@ -49,17 +49,10 @@ namespace jsb::internal
         static bool is_absolute_path(const String& p_path);
 
         /**
-         * convert typescript path into javascript path
+         * 路径的后缀是不是 GodotJS 认得的脚本源文件（`.js` / `.cjs` / `.mjs` / `.ts` / `.cts` / `.mts`）。
+         * 类型声明文件（`.d.ts`）不算：它只有声明，没有可执行内容。
          */
-        static String convert_typescript_path(const String& p_source_path);
-
-        /**
-         * convert javascript path back into typescript path
-         */
-        static String convert_javascript_path(const String& p_source_path);
-
-        /** simply verify the file extension (.js || .cjs) */
-        static bool is_recognized_javascript_extension(const String& p_path);
+        static bool is_recognized_script_extension(const String& p_path);
 
         static bool delete_file(const String& p_path);
     };

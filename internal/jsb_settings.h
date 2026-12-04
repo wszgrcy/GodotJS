@@ -16,21 +16,6 @@ namespace jsb::internal
         static bool get_wait_for_debugger();
         static bool get_sourcemap_enabled();
 
-        /**
-         * get the project relative path for `outDir` (it refers to `.godot/GodotJS` by default)
-         */
-        static String get_jsb_out_dir_name();
-
-        /**
-         * get path for .tsbuildinfo (.godot/.tsbuildinfo)
-         */
-        static String get_tsbuildinfo_path();
-
-        /**
-         * get the res path for `outDir`, it's equivalent to `res://` + get_jsb_out_dir_name()
-         */
-        static String get_jsb_out_res_path();
-
         static String get_indentation();
 
         static String get_project_data_dir_name();

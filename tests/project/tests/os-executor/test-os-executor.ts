@@ -1,9 +1,10 @@
-import { GArray, Node, OS } from "godot";
+import gd from "godot";
+import type { GArray } from "godot";
 
-export default class TestOsExecutor extends Node {
+export default class TestOsExecutor extends gd.Node {
     _ready() {
-        let output: GArray = GArray.create([]);
-        const code = OS.execute("node", ["-v"], output);
+        let output: GArray = gd.GArray.create([]);
+        const code = gd.OS.execute("node", ["-v"], output);
         console.assert(code === 0);
         console.assert(output.proxy().toString().startsWith("v"));
         console.log(code, output.proxy());

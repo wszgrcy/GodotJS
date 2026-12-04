@@ -67,15 +67,6 @@ GodotJSREPL::GodotJSREPL()
         tool_bar_box->add_child(install_project_files_hint_label_);
         install_project_files_hint_label_->set_text(TTR("Suggest re-installing GodotJS project files."));
     }
-#if JSB_USE_TYPESCRIPT
-    {
-        start_tsc_button_ = memnew(Button);
-        tool_bar_box->add_child(start_tsc_button_);
-        start_tsc_button_->set_theme_type_variation("FlatButton");
-        start_tsc_button_->set_focus_mode(FOCUS_NONE);
-        start_tsc_button_->connect("pressed", callable_mp(this, &GodotJSREPL::_start_tsc_pressed));
-    }
-#endif
 
     Panel* output_container = memnew(Panel);
     output_container->set_h_size_flags(SIZE_EXPAND_FILL);
@@ -135,7 +126,6 @@ void GodotJSREPL::_notification(int p_what)
     case NOTIFICATION_APPLICATION_FOCUS_IN:
         {
             check_install();
-            check_tsc();
         } break;
     case NOTIFICATION_ENTER_TREE: {
             _update_theme();
@@ -158,23 +148,6 @@ void GodotJSREPL::_update_theme()
         jsb::ButtonCompat::set_icon(generate_types_button_, get_editor_theme_icon("BoxMesh"));
     }
     jsb::ButtonCompat::set_icon(install_project_files_button_, get_editor_theme_icon("Window"));
-    check_tsc();
-}
-
-void GodotJSREPL::check_tsc()
-{
-#if JSB_USE_TYPESCRIPT
-    if (GodotJSEditorPlugin* editor_plugin = GodotJSEditorPlugin::get_singleton(); editor_plugin && editor_plugin->is_tsc_watching())
-    {
-        jsb::ButtonCompat::set_icon(start_tsc_button_, get_editor_theme_icon("Stop"));
-        start_tsc_button_->set_tooltip_text(TTR("Stop tsc"));
-    }
-    else
-    {
-        jsb::ButtonCompat::set_icon(start_tsc_button_, get_editor_theme_icon("GodotJSRun"));
-        start_tsc_button_->set_tooltip_text(TTR("Start tsc (watch)"));
-    }
-#endif
 }
 
 void GodotJSREPL::check_install()
@@ -379,15 +352,5 @@ void GodotJSREPL::add_history(const String &p_text)
     if (size >= kMaxHistoryCount)
     {
         history_.remove_at(0);
-    }
-}
-
-void GodotJSREPL::_start_tsc_pressed()
-{
-    if (GodotJSEditorPlugin* editor_plugin = GodotJSEditorPlugin::get_singleton())
-    {
-        if (editor_plugin->is_tsc_watching()) editor_plugin->kill_tsc();
-        else editor_plugin->start_tsc_watch();
-        check_tsc();
     }
 }

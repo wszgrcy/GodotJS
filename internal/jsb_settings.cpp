@@ -83,11 +83,7 @@ namespace jsb::internal
         if (!inited)
         {
             inited = true;
-            static constexpr char filter[] = "*." JSB_JAVASCRIPT_EXT ",*." JSB_COMMONJS_EXT ",*." JSB_MODULE_EXT
-#if JSB_USE_TYPESCRIPT
-                                            ",*." JSB_TYPESCRIPT_EXT
-#endif
-            ;
+            static constexpr char filter[] = "*." JSB_JAVASCRIPT_EXT ",*." JSB_COMMONJS_EXT ",*." JSB_MODULE_EXT ",*." JSB_TYPESCRIPT_EXT;
 
             _GLOBAL_DEF(kRtDebuggerPort, 9229, JSB_SET_RESTART(true), JSB_SET_IGNORE_DOCS(false), JSB_SET_BASIC(false), JSB_SET_INTERNAL(false));
             _GLOBAL_DEF(kRtDebuggerSourceMapBaseUrl, "http://localhost:9230", JSB_SET_RESTART(false), JSB_SET_IGNORE_DOCS(false), JSB_SET_BASIC(false), JSB_SET_INTERNAL(false));
@@ -247,21 +243,6 @@ namespace jsb::internal
         const String project_data_dir = ProjectSettings::get_singleton()->get_project_data_dir_name();
         jsb_check(!project_data_dir.is_empty());
         return project_data_dir;
-    }
-
-    String Settings::get_jsb_out_dir_name()
-    {
-        return get_project_data_dir_name().path_join(JSB_MODULE_NAME_STRING);
-    }
-
-    String Settings::get_tsbuildinfo_path()
-    {
-        return get_project_data_dir_name().path_join(".tsbuildinfo");
-    }
-
-    String Settings::get_jsb_out_res_path()
-    {
-        return "res://" + get_jsb_out_dir_name();
     }
 
     PackedStringArray Settings::get_additional_search_paths()

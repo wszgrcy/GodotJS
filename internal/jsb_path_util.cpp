@@ -88,49 +88,15 @@ namespace jsb::internal
         return p_path.ends_with(p_ext) ? p_path : p_path + p_ext;
     }
 
-    String PathUtil::convert_typescript_path(const String& p_source_path)
+    bool PathUtil::is_recognized_script_extension(const String& p_path)
     {
-        if (p_source_path.ends_with("." JSB_TYPESCRIPT_EXT))
+        if (p_path.ends_with("." JSB_DTS_EXT))
         {
-            jsb_checkf(p_source_path.begins_with("res://"), "can not proceed typescript sources not under the project directory");
-            // 去掉 "res://" 前缀与结尾的 ".ts"，得到产物在输出目录下的路径主干
-            const String stem = Settings::get_jsb_out_res_path().path_join(
-                p_source_path.substr(std::size("res://") - 1, p_source_path.length() - (int) std::size("res://") - 2));
-            // 产物扩展名不唯一：CJS 走 `.js` / `.cjs`，原生 ESM 走 `.mjs`。探测顺序与
-            // `DefaultModuleResolver::check_implicit_source_path` 保持一致，已编译好 CJS 产物的
-            // 工程仍然一次命中。三者都不存在时回落到 `.js`，让「产物缺失」的报错仍指向最常见的名字。
-            for (const char* extension : { "." JSB_JAVASCRIPT_EXT, "." JSB_COMMONJS_EXT, "." JSB_MODULE_EXT })
-            {
-                const String candidate = stem + extension;
-                if (FileAccess::exists(candidate))
-                {
-                    return candidate;
-                }
-            }
-            return stem + "." JSB_JAVASCRIPT_EXT;
+            // `.d.ts` 结尾也算进了 ".ts" 的判断里，先单独挡掉
+            return false;
         }
-        return p_source_path;
-    }
-
-    String PathUtil::convert_javascript_path(const String& p_source_path)
-    {
-        bool is_js_extension = p_source_path.ends_with("." JSB_JAVASCRIPT_EXT);
-        if (is_js_extension || p_source_path.ends_with("." JSB_COMMONJS_EXT) || p_source_path.ends_with("." JSB_MODULE_EXT))
-        {
-            int extension_length = is_js_extension ? 3 : 4;
-            const String root_path = Settings::get_jsb_out_res_path();
-            jsb_checkf(p_source_path.begins_with(root_path), "can not proceed javascript sources not under the project data directory");
-            const String replaced = String("res://").path_join(
-                p_source_path.substr(root_path.length() + 1, p_source_path.length() - root_path.length() - extension_length)
-                + JSB_TYPESCRIPT_EXT);
-            return replaced;
-        }
-        return p_source_path;
-    }
-
-    bool PathUtil::is_recognized_javascript_extension(const String& p_path)
-    {
-        return p_path.ends_with("." JSB_JAVASCRIPT_EXT) || p_path.ends_with("." JSB_COMMONJS_EXT) || p_path.ends_with("." JSB_MODULE_EXT);
+        return p_path.ends_with("." JSB_JAVASCRIPT_EXT) || p_path.ends_with("." JSB_COMMONJS_EXT) || p_path.ends_with("." JSB_MODULE_EXT)
+            || p_path.ends_with("." JSB_TYPESCRIPT_EXT);
     }
 
     bool PathUtil::delete_file(const String& p_path)

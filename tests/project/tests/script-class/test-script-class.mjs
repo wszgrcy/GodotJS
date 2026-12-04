@@ -1,24 +1,15 @@
-// 脚本类的产物可以只有 `.mjs`（构建器输出原生 ESM 的情形）。
+// 脚本类夹具：`.ts` 源文件本身就是脚本，不需要任何编译产物。
 //
-// 夹具是 `res://libs/lib-probe.ts` 加手工提交的 `.godot/GodotJS/libs/lib-probe.mjs`；
-// 源文件被 tsconfig 排除，所以 tsc 不会给它生成 `.js`。
+// 这里守住三件事：引擎能按 `.ts` 建出脚本资源并解析出基类、`new` 出来的是真正的引擎对象、
+// 静态 import 与动态 import 拿到的是同一个类。
 //
-// 引擎把 `.ts` 源路径映射成产物路径时（`PathUtil::convert_typescript_path`）如果只拼 `.js`，
-// 就找不到产物：`can_instantiate()` 返回 false，日志里是 `the javascript file is missing`。
-//
-// 本文件故意不经 tsc：`.ts` 会被编成 CommonJS，`import` 会变成 `require`，盖不到原生 ESM
-// 那条路。它挂在子节点而不是场景根上，是因为场景的代码生成会给根脚本生成一句 `import`，
-// 而本项目的 `.ts` 按 CommonJS 编译，`import` 一个 `.mjs` 会被 tsc 判错。
+// 夹具是 `res://libs/lib-probe.ts`。
 import gd from "godot";
 import { reportTestFailure, beginAsyncTest, endAsyncTest } from "tests/test-status.js";
 import LibProbe from "libs/lib-probe";
 
 /** 脚本类源文件 */
 const SOURCE = "res://libs/lib-probe.ts";
-/** 手工提交的 ESM 产物 */
-const ARTIFACT = "res://.godot/GodotJS/libs/lib-probe.mjs";
-/** 上一轮构建可能留下的 CJS 产物，用例要确保没有 */
-const CJS_LEFTOVER = "res://.godot/GodotJS/libs/lib-probe.js";
 
 function check(label, ok, detail) {
     if (!ok) {
@@ -26,8 +17,8 @@ function check(label, ok, detail) {
     }
 }
 
-/** new 会走 ScriptClassInfo::instantiate：它把产物路径反推成 `.ts` 源，加载那个脚本时才建
- *  真正的引擎对象，反推不到就是个没绑定的 JS 空壳（JS 方法能调，get_class() 报 Bad this）。 */
+/** new 会走 ScriptClassInfo::instantiate：它按模块路径加载那个 Script 再建真正的引擎对象，
+ *  脚本没绑定时 new 出来就是个没绑定的 JS 空壳（JS 方法能调，get_class() 报 Bad this）。 */
 function checkInstantiable(label, Lib) {
     check(`${label}：默认导出是类`, typeof Lib === "function", "默认导出不是类");
     const instance = new Lib();
@@ -40,11 +31,13 @@ export default class TestScriptClass extends gd.Node {
     async _ready() {
         beginAsyncTest();
         try {
-            check("产物目录里没有 .js", !gd.FileAccess.file_exists(CJS_LEFTOVER), `${CJS_LEFTOVER} 还在，前提不成立`);
+            check("源文件在", gd.FileAccess.file_exists(SOURCE), `${SOURCE} 不存在`);
 
             const script = gd.ResourceLoader.load(SOURCE);
-            check("脚本能实例化", script !== null && script.can_instantiate() === true, `引擎按 ${SOURCE} 找不到产物，产物目录里只有 ${ARTIFACT}`);
-            check("脚本类基类解析正确", script.get_instance_base_type() === "Node", `get_instance_base_type() 返回 ${script.get_instance_base_type()}`);
+            check("脚本能加载", script !== null, `ResourceLoader.load(${SOURCE}) 返回 null`);
+            check("脚本能实例化", script.can_instantiate() === true, `can_instantiate() 返回 ${script.can_instantiate()}`);
+            check("脚本类基类解析正确", script.get_instance_base_type() === "Node",
+                `get_instance_base_type() 返回 ${script.get_instance_base_type()}`);
 
             checkInstantiable("静态 import", LibProbe);
 

@@ -1,8 +1,8 @@
 // meta-description: Base template for Node with default Godot cycle methods
 
-import { _BASE_ } from "godot";
+import gd from "godot";
 
-export default class _CLASS_ extends _BASE_ {
+export default class _CLASS_ extends gd._BASE_ {
     // Called when the node enters the scene tree for the first time.
     _ready(): void {
 

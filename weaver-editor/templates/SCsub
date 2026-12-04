@@ -42,7 +42,7 @@ else:
         src_suffix = ".ts",
     )
 
-language = "ts" if env["use_typescript"] else "js"
+language = "ts"
 print("generate templates for", language)
 
 # Template files 

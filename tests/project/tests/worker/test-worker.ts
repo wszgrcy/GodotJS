@@ -1,4 +1,4 @@
-import { Node, ProjectSettings } from 'godot';
+import gd from 'godot';
 import { Worker } from 'node:worker_threads';
 import { beginAsyncTest, endAsyncTest, reportTestFailure } from '../test-status';
 
@@ -41,11 +41,11 @@ function computeInWorker(scriptPath: string, request: ComputeRequest): Promise<C
 	});
 }
 
-export default class TestWorker extends Node {
+export default class TestWorker extends gd.Node {
 	async _ready() {
 		beginAsyncTest();
 		try {
-			const scriptPath = ProjectSettings.globalize_path('res://tests/worker/compute.worker.js');
+			const scriptPath = gd.ProjectSettings.globalize_path('res://tests/worker/compute.worker.js');
 			const frameBeforeWaiting = this.get_tree().get_frame();
 
 			const answer = await computeInWorker(scriptPath, { count: COUNT });

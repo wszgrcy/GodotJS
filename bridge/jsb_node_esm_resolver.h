@@ -12,14 +12,15 @@ namespace jsb
     class Environment;
 
     /**
-     * 读一个 ES 模块：整个依赖图交给 Node 自带的 ESM 加载器，拿到的命名空间挂回 `p_module.exports`。
+     * 读一个要靠 Node 剥类型的脚本：整个依赖图交给 Node 自带的模块加载器，
+     * 拿到的导出（ES 模块的命名空间 / CommonJS 的 module.exports）挂回 `p_module.exports`。
      *
      * 文件位置与模块格式都在加载钩子那边判（见 bridge/jsb_node_module_hooks.cpp），
      * 本文件只负责跟 JS 侧的入口说话。
      *
      * Node 的加载器把整个依赖图一次求值完，没有「先编译、稍后再求值」这一档。
      */
-    bool load_es_module_via_node(Environment* p_env, const String& p_asset_path, JavaScriptModule& p_module);
+    bool load_module_via_node(Environment* p_env, const String& p_asset_path, JavaScriptModule& p_module);
 
     /**
      * 给 isolate 登记脚本用的动态 import 回调，`Environment::init` 里调一次。

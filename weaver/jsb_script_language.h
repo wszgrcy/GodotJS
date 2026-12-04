@@ -194,11 +194,7 @@ public:
     virtual String get_name() const override;
     virtual String get_type() const override;
 
-#if JSB_USE_TYPESCRIPT
     virtual String get_extension() const override { return JSB_TYPESCRIPT_EXT; }
-#else
-    virtual String get_extension() const override { return JSB_JAVASCRIPT_EXT; }
-#endif
 
     virtual bool is_using_templates() override { return true; }
 #if !GODOT_4_6_OR_NEWER

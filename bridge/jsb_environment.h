@@ -523,7 +523,7 @@ namespace jsb
         /// 记下一条「reject 时还没人接」的 Promise，等 `update()` 时再判要不要报。
         void note_promise_rejection(v8::Local<v8::Promise> p_promise, v8::Local<v8::Value> p_reason);
 
-        /// 放弃报这条拒绝：它的值已经被当成异常抛给脚本了（见 `load_es_module_via_node`）。
+        /// 放弃报这条拒绝：它的值已经被当成异常抛给脚本了（见 `load_module_via_node`）。
         void drop_promise_rejection(const v8::Local<v8::Value>& p_reason);
 
         /// 报掉还攒着、到现在仍然没人接的拒绝。帧末调用。
@@ -540,6 +540,13 @@ namespace jsb
                 return it->value;
             }
             return nullptr;
+        }
+
+        /// 名为 p_module_id 的引擎模块在，且它的导出名列得出来（能给 ES 模块的具名 import 用）。
+        bool module_has_named_exports(const StringName& p_module_id) const
+        {
+            const class IModuleLoader* loader = find_module_loader(p_module_id);
+            return loader != nullptr && loader->has_named_exports();
         }
 
         template<typename T, typename... ArgumentTypes>

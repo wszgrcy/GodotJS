@@ -37,7 +37,7 @@ namespace jsb
 
         // use resource path here (begins with `res://`)
         // to make path identification easier during exporting
-        // (see `GodotJSExportPlugin::export_compiled_script`)
+        // (see `GodotJSExportPlugin::export_script_dependencies`)
         const String& filename = p_asset_path;
         const String dirname = internal::PathUtil::dirname(filename);
         const v8::Local<v8::Object> module_obj = p_module.module.Get(isolate);
@@ -89,11 +89,12 @@ namespace jsb
     bool DefaultModuleResolver::load(Environment* p_env, const String& p_asset_path, JavaScriptModule& p_module, bool /*p_defer_esm_evaluation*/)
     {
 #if JSB_WITH_NODE
-        // ES 模块整个交给 Node 的加载器（读文件、链接、求值都在它那边一次做完）
+        // 要靠 Node 剥类型的格式（`.ts` / `.mts` / `.cts`）整个交给 Node 的加载器：
+        // 读文件、剥类型、链接依赖都在它那边一次做完
         const String& format = p_module.source_info.format;
-        if (format == "module" || format == "module-typescript")
+        if (format == "module" || format == "module-typescript" || format == "commonjs-typescript")
         {
-            return load_es_module_via_node(p_env, p_asset_path, p_module);
+            return load_module_via_node(p_env, p_asset_path, p_module);
         }
 #endif
 
@@ -126,7 +127,7 @@ namespace jsb
         }
 
 #if JSB_DEBUG
-        if (!internal::PathUtil::is_recognized_javascript_extension(p_asset_path))
+        if (!internal::PathUtil::is_recognized_script_extension(p_asset_path))
         {
             JSB_LOG(Warning, "%s is suspiciously not JS", p_asset_path);
         }

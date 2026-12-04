@@ -1,6 +1,6 @@
 // meta-description: Empty template suitable for all Objects
 
-import { _BASE_ } from "godot";
+import gd from "godot";
 
-export default class _CLASS_ extends _BASE_ {
+export default class _CLASS_ extends gd._BASE_ {
 }

@@ -26,22 +26,13 @@ PackedStringArray GodotJSExportPlugin::_get_export_features(const Ref<EditorExpo
     return {};
 }
 
-void GodotJSExportPlugin::export_raw_files(const PackedStringArray &p_paths, bool p_permit_typescript)
+void GodotJSExportPlugin::export_raw_files(const PackedStringArray &p_paths)
 {
     for (const String& file_path : p_paths)
     {
         // in this situation, we do not call `load module` to avoid unexpected side effects
         // (for example, it's impossible to directly load worker scripts in main env).
-
-        if (!file_path.ends_with("." JSB_TYPESCRIPT_EXT))
-        {
-            export_raw_file(file_path, false);
-        }
-        else if (p_permit_typescript)
-        {
-            const String compiled_script_path = jsb::internal::PathUtil::convert_typescript_path(file_path);
-            export_raw_file(compiled_script_path, true);
-        }
+        export_raw_file(file_path, false);
     }
 }
 
@@ -91,7 +82,7 @@ void GodotJSExportPlugin::_export_begin(const HashSet<String>& p_features, bool 
 
     // add all explicitly included file paths in settings
     const PackedStringArray file_paths = jsb::internal::Settings::get_packaging_include_files();
-    export_raw_files(file_paths, true);
+    export_raw_files(file_paths);
 
     // add all explicitly included directory paths
     const PackedStringArray dir_paths = jsb::internal::Settings::get_packaging_include_directories();
@@ -99,7 +90,7 @@ void GodotJSExportPlugin::_export_begin(const HashSet<String>& p_features, bool 
     {
         Vector<String> script_paths;
         get_script_resources(dir_path, script_paths);
-        export_raw_files(script_paths, true);
+        export_raw_files(script_paths);
     }
 }
 
@@ -125,7 +116,7 @@ bool GodotJSExportPlugin::export_module_files(const jsb::JavaScriptModule& p_mod
 {
     if (!export_raw_file(p_module.source_info.source_filepath, p_remap))
     {
-        JSB_EXPORTER_LOG(Error, "can't read JS source from %s, please ensure that 'tsc' has being executed properly.", p_module.source_info.source_filepath);
+        JSB_EXPORTER_LOG(Error, "can't read JS source from %s", p_module.source_info.source_filepath);
         return false;
     }
 
@@ -134,7 +125,7 @@ bool GodotJSExportPlugin::export_module_files(const jsb::JavaScriptModule& p_mod
         const String source_map_path = p_module.source_info.source_filepath + ".map";
         if (!export_raw_file(source_map_path, false))
         {
-            JSB_EXPORTER_LOG(Verbose, "can't read the sourcemap from %s, please ensure that 'tsc' has being executed properly.", source_map_path);
+            JSB_EXPORTER_LOG(Verbose, "can't read the sourcemap from %s", source_map_path);
         }
     }
 
@@ -146,7 +137,7 @@ bool GodotJSExportPlugin::export_module_files(const jsb::JavaScriptModule& p_mod
     return true;
 }
 
-bool GodotJSExportPlugin::export_compiled_script(const String& p_path, bool p_remap)
+bool GodotJSExportPlugin::export_script_dependencies(const String& p_path, bool p_remap)
 {
     static constexpr char kNodeModulesPrefix[] = "res://node_modules/";
 
@@ -184,7 +175,7 @@ bool GodotJSExportPlugin::export_compiled_script(const String& p_path, bool p_re
             script_paths.append(package_json_path);
         }
 
-        export_raw_files(script_paths, false);
+        export_raw_files(script_paths);
         return true;
     }
 
@@ -213,7 +204,7 @@ bool GodotJSExportPlugin::export_compiled_script(const String& p_path, bool p_re
                     if (child->Get(context, jsb_name(environment, filename)).ToLocal(&temp))
                     {
                         const String filename = jsb::impl::Helper::to_string(isolate, temp);
-                        if (export_compiled_script(filename, false))
+                        if (export_script_dependencies(filename, false))
                         {
                             JSB_EXPORTER_LOG(Verbose, "export dependent source: %s", filename);
                         }
@@ -233,27 +224,18 @@ void GodotJSExportPlugin::_export_file(const String& p_path, const String& p_typ
 {
     //TODO when exporting for web.impl, need to reorganize all scripts into a monolithic script (like webpack)? and preload it before everything get run.
 
-    if (p_path.ends_with("." JSB_TYPESCRIPT_EXT))
+    if (ignored_paths_.has(p_path))
     {
-        const String compiled_script_path = jsb::internal::PathUtil::convert_typescript_path(p_path);
-        export_compiled_script(compiled_script_path, true);
-
-        // always skip the typescript source from packing
-        JSB_EXPORTER_LOG(Verbose, "export source: %s => %s", p_path, compiled_script_path);
+        skip();
+        JSB_EXPORTER_LOG(Verbose, "ignored: %s", p_path);
+        return;
     }
-    else
-    {
-        if (ignored_paths_.has(p_path))
-        {
-            skip();
-            JSB_EXPORTER_LOG(Verbose, "ignored: %s", p_path);
-        }
 
-        //TODO handle module deps if it's a .js file ?
-        // if (p_path.ends_with("." JSB_JAVASCRIPT_EXT))
-        // {
-        //     export_compiled_script(p_path);
-        // }
+    // 脚本文件（`.ts` 连同 `.js` / `.cjs` / `.mjs`）本来就是资源，引擎会按原路径打进包。
+    // 这里只负责把它们引到、但不在导出列表里的东西一并带上（`res://node_modules` 下的包就是这样）。
+    if (ResourceLoader::get_resource_type(p_path) == jsb_typename(GodotJSScript))
+    {
+        export_script_dependencies(p_path, false);
     }
 }
 

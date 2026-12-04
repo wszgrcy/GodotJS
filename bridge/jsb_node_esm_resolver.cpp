@@ -130,7 +130,7 @@ namespace jsb {
         isolate->SetHostImportModuleWithPhaseDynamicallyCallback(&host_import_module_with_phase_dynamically);
     }
 
-    bool load_es_module_via_node(Environment *p_env, const String &p_asset_path, JavaScriptModule &p_module)
+    bool load_module_via_node(Environment *p_env, const String &p_asset_path, JavaScriptModule &p_module)
     {
         v8::Isolate *isolate = p_env->get_isolate();
         const v8::Local<v8::Context> context = isolate->GetCurrentContext();
@@ -146,7 +146,7 @@ namespace jsb {
             return false;
         }
 
-        // module.filename / module.path 由这里负责填（CommonJS 那条路是 load_from_evaluator 填的）
+        // module.filename / module.path 由这里负责填（引擎自己跑 CommonJS 时是 load_from_evaluator 填的）
         v8::Local<v8::Object> module_obj = p_module.module.Get(isolate);
         module_obj->Set(context, jsb_name(p_env, filename), impl::Helper::new_string(isolate, p_asset_path)).Check();
         module_obj->Set(context, jsb_name(p_env, path), impl::Helper::new_string(isolate, internal::PathUtil::dirname(p_asset_path))).Check();

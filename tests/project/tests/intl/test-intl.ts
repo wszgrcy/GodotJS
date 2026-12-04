@@ -1,4 +1,4 @@
-import { Node } from "godot";
+import gd from "godot";
 
 // 判负靠这行 sentinel：runner 要求输出里必须出现 COMPLETED，且一旦出现 FAILED 就判失败。
 const FAILURE_SENTINEL = "GODOTJS_TEST_PROJECT_FAILED";
@@ -36,7 +36,7 @@ function attempt(label: string, fn: () => string) {
  *
  * 运行时没有 Intl 时整组跳过：这些断言只对编进 ICU 的运行时有意义。
  */
-export default class TestIntl extends Node {
+export default class TestIntl extends gd.Node {
     _ready() {
         try {
             if (typeof Intl === "undefined") {

@@ -483,19 +483,7 @@ bool GodotJSScript::instance_has(const Object* p_this) const
 Error GodotJSScript::load_source_code(const String &p_path)
 {
     Error err;
-#ifdef TOOLS_ENABLED
-	const String source_code = FileAccess::get_file_as_string(p_path, &err);
-#else
-
-#if JSB_USE_TYPESCRIPT
-	const String path = jsb::internal::PathUtil::convert_typescript_path(p_path);
-	const String source_code = FileAccess::get_file_as_string(path, &err);
-#else
-	const String path = jsb::internal::PathUtil::convert_javascript_path(p_path);
-	const String source_code = FileAccess::get_file_as_string(path, &err);
-#endif
-
-#endif
+    const String source_code = FileAccess::get_file_as_string(p_path, &err);
     if (err != OK)
     {
         JSB_LOG(Warning, "can not read source from %s", p_path);
@@ -521,7 +509,7 @@ void GodotJSScript::load_module_immediately()
     if (loaded_) return;
     JSB_BENCHMARK_SCOPE(GodotJSScript, load_module);
 
-    const String path = jsb::internal::PathUtil::convert_typescript_path(get_path());
+    const String path = get_path();
     jsb::JSEnvironment env(get_path(), true);
 
     loaded_ = true;
@@ -531,17 +519,6 @@ void GodotJSScript::load_module_immediately()
     if (const Error err = env->load(path, &module); err != OK)
     {
         script_class_info_ = {};
-#ifdef TOOLS_ENABLED
-        if (FileAccess::exists(get_path()) && !FileAccess::exists(path))
-        {
-            JSB_LOG(Error,
-                "the javascript file is missing: %s (source: %s), "
-                "please ensure that all typescript source files have already been compiled "
-                "using the typescript compiler ('tsc').",
-                path, get_path());
-            return;
-        }
-#endif
         JSB_LOG(Error, "failed to attach module %s (%d)", path, err);
         return;
     }
@@ -588,7 +565,7 @@ void GodotJSScript::load_module_immediately()
                 jsb::JavaScriptModule* base_module = nullptr;
                 const Error err = env->load(script_class_info_.base_script_module_id, &base_module);
                 jsb_ensuref(base_module && err == OK, "JS Module not found: %s", script_class_info_.base_script_module_id);
-                const Ref<Resource> base_res = ResourceLoader::load(jsb::internal::PathUtil::convert_javascript_path(base_module->source_info.source_filepath));
+                const Ref<Resource> base_res = ResourceLoader::load(base_module->source_info.source_filepath);
                 jsb_check(base_res->get_class() == jsb_typename(GodotJSScript));
                 base = base_res;
             }
