@@ -10,7 +10,6 @@
 #include "jsb_type_convert.h"
 #include "jsb_class_register.h"
 #include "jsb_essentials.h"
-#include "jsb_amd_module_loader.h"
 #include "jsb_node_esm_resolver.h"
 #include "jsb_thread_safe_for_nodes_scope.h"
 #include "jsb_node_module_resolver.h"
@@ -22,7 +21,6 @@
 #include "../internal/jsb_class_util.h"
 #include "../internal/jsb_variant_util.h"
 #include "../internal/jsb_settings.h"
-#include "../jsb_project_preset.h"
 
 #ifdef TOOLS_ENABLED
 #if GODOT_4_5_OR_NEWER
@@ -365,7 +363,6 @@ namespace jsb
                     require_func->Set(context, jsb_name(this, cache), cache_obj).Check();
                     require_func->Set(context, impl::Helper::new_string_ascii(isolate_, "moduleId"), v8::String::Empty(isolate_)).Check();
                     global->Set(context, impl::Helper::new_string_ascii(isolate_, "require"), require_func).Check();
-                    global->Set(context, impl::Helper::new_string_ascii(isolate_, "define"), JSB_NEW_FUNCTION(context, Builtins::_define, {})).Check();
                     module_cache_.init(isolate_, cache_obj);
                 }
 
@@ -526,21 +523,20 @@ namespace jsb
         }
 #endif
 
-        // load internal scripts (jsb.core, jsb.editor.main, jsb.editor.codegen)
-        static constexpr char kRuntimeBundleFile[] = "jsb.runtime.bundle.js";
-        jsb_ensuref(AMDModuleLoader::load_source(this, GodotJSProjectPreset::get_source_rt(kRuntimeBundleFile)) == OK,
-            "the embedded '%s' not found, run 'scons' again to refresh all *.gen.cpp sources", kRuntimeBundleFile);
-        static constexpr char kEditorBundleFile[] = "jsb.editor.bundle.js";
-#ifdef TOOLS_ENABLED
-        jsb_ensuref(AMDModuleLoader::load_source(this, GodotJSProjectPreset::get_source_ed(kEditorBundleFile)) == OK,
-            "the embedded '%s' not found, run 'scons' again to refresh all *.gen.cpp sources", kEditorBundleFile);
-#else
-        // Users may consume editor APIs in codegen functions. However, we want to permit regular ES6 import syntax.
-        // We provide a dummy module that can be imported (but not used) in runtime-only builds.
-        static constexpr char kDummyModule[] = "(function(define){define('jsb.editor.codegen',[],function(){return{}})})";
-        AMDModuleLoader::load_source(this, kDummyModule, sizeof(kDummyModule) - 1, kEditorBundleFile);
-#endif
-
+        // 运行期内嵌模块：`godot.annotations` 与 `jsb.inject` 给 Godot 的类型装上注入（后者会顺带
+        // 把 `godot.lib.api`、`godot.typeloader` 拉起来）；`jsb.core` 里的函数给 C++ 侧读（脚本注解与
+        // `$wait`，见 Environment::get_internal_script_function）。这些源码嵌在引擎二进制里（见 SCsub），
+        // 要靠 Node 剥类型才能跑；Shadow 环境（编辑器后台读脚本类名用的那份）没有 Node 环境，只能跳过。
+        static constexpr const char* const kRuntimeEntryModules[] = { "jsb.core", "godot.annotations", "jsb.inject" };
+        if (node_module_hooks_ready_)
+        {
+            for (const char* const module_id : kRuntimeEntryModules)
+            {
+                jsb_ensuref(load(module_id) == OK,
+                    "the embedded module '%s' was not found, run 'scons' again to refresh all *.gen.cpp sources",
+                    module_id);
+            }
+        }
     }
 
     void Environment::dispose()
@@ -1423,10 +1419,33 @@ namespace jsb
         }
     }
 
+    const JavaScriptModule* Environment::typeloader_module()
+    {
+        if (const JavaScriptModule* cached = module_cache_.find(typeloader_module_id_))
+        {
+            return cached;
+        }
+        const JavaScriptModule* loaded = _load_module(String(), jsb_string_name(godot_typeloader));
+        if (loaded == nullptr)
+        {
+            return nullptr;
+        }
+        typeloader_module_id_ = loaded->id;
+        return loaded;
+    }
+
     void Environment::_execute_class_post_bind(const StringName& p_class_name, const v8::Local<v8::Function>& p_class)
     {
-        const JavaScriptModule& typeloader = *this->get_module_cache().find(jsb_string_name(godot_typeloader));
-        const v8::Local<v8::Value> typeloader_exports = typeloader.exports.Get(this->get_isolate());
+        // `godot.typeloader` 是个内嵌模块，不能直接拿说明符查缓存（地址对不上），走 typeloader_module()
+        const JavaScriptModule* typeloader = typeloader_module();
+        if (typeloader == nullptr)
+        {
+            // 没装加载钩子的环境会走到这里（Shadow 环境是编辑器后台读脚本类名用的，没有 Node 环境，
+            // 读不了要靠剥类型的源码）。那种环境只要脚本自己的导出，类型加载回调本来也用不上。
+            JSB_LOG(Verbose, "godot.typeloader is not loaded, skip the post-bind callback of %s", p_class_name);
+            return;
+        }
+        const v8::Local<v8::Value> typeloader_exports = typeloader->exports.Get(this->get_isolate());
         jsb_check(!typeloader_exports.IsEmpty() && typeloader_exports->IsObject());
         const v8::Local<v8::Context> context = context_.Get(isolate_);
         const v8::Local<v8::Value> post_bind_val = typeloader_exports.As<v8::Object>()->Get(context, jsb_name(this, godot_postbind)).ToLocalChecked();

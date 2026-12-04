@@ -179,6 +179,25 @@ class TestNodeLoader extends godot.Node {
 			expectNoThrow("CommonJS 写法的 .cts 里能 require 到引擎模块",
 				() => nodeRequire(`${FIXTURES}/fx-cjs-ts.cts`).godot_node_is_function, true);
 
+			// 内嵌模块：源码在构建时嵌进了引擎二进制，不查任何目录。引擎启动时就是靠这几份把类型注入
+			// 装起来的，这里再按模块名读一遗，确认名字表、剥类型、执行这条链路在项目运行环境里也通。
+			expectNoThrow("内嵌模块 godot.lib.api 能用", () => typeof require("godot.lib.api").jsb.internal, "object");
+			expectNoThrow("内嵌模块 godot.annotations 能用", () => typeof require("godot.annotations").createClassBinder, "function");
+			expectNoThrow("内嵌模块 jsb.core 能用", () => typeof require("jsb.core").$wait, "function");
+			// 启动时已经加载过一遗，再 require 一次拿到的是同一份导出，不会再执行一遗
+			expectNoThrow("重复 require 内嵌模块拿到同一份导出", () => require("jsb.inject") === require("jsb.inject"), true);
+			// 下面两份只在带编辑器的引擎里有：菜单里“生成类型”用的就是 jsb.editor.codegen，
+			// 输出面板的脚本补全用的就是 jsb.editor.main。
+			if (require("godot-jsb").TOOLS_ENABLED) {
+				expectNoThrow("内嵌模块 jsb.editor.codegen 能用", () => typeof require("jsb.editor.codegen").TSDCodeGen, "function");
+				// 补全的算法是 `for (k in scope)`，只对可枚举的属性有效，所以拿全局对象上的 `require` 验
+				expectNoThrow("内嵌模块 jsb.editor.main 的补全能跑",
+					() => require("jsb.editor.main").auto_complete("requi").has("require"), true);
+			}
+			// 名字表里没有的名字不应该被当成内嵌模块收走：它要走普通的查找，报“找不到”
+			expectThrowsIncluding("名字表里没有的名字不会命中内嵌模块",
+				() => require("jsb.not-a-module"), "unknown module");
+
 			// 类型剥离只剥不转译：enum / 装饰器要转译才能跑，这里必须报 Node 的原话，我们不兜
 			expectThrowsIncluding("require 用 enum 的 .ts",
 				() => nodeRequire(`${FIXTURES}/fx-enum.ts`), "strip-only mode");

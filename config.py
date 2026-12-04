@@ -13,7 +13,6 @@ def get_opts(platform):
     from SCons.Variables import BoolVariable, EnumVariable, PathVariable
 
     return [
-        BoolVariable("skip_js_runtime", "Skip building GodotJS JavaScript runtime files", False),
         PathVariable("jsb_node_dir", "Directory holding the prebuilt Node.js bundle the engine builds against (include/node plus <platform>.<arch>.release)", "", PathVariable.PathAccept),
     ]
 

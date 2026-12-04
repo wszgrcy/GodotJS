@@ -27,7 +27,6 @@ env:
     module_text_server_fb_enabled=yes
     tests=no
     swappy=yes
-    skip_js_runtime=yes
 
 # We only build template release - most developers will use a desktop device for editor
 jobs:
@@ -66,12 +65,6 @@ jobs:
         with:
           cache-name: android-${{ matrix.target }}-${{inputs.version}}-${{ matrix.engine }}
         continue-on-error: true
-
-      - name: Download scripts/out
-        uses: actions/download-artifact@v8
-        with:
-          name: scripts-out
-          path: ${{github.workspace}}/modules/GodotJS/scripts/out
 
       - name: Setup Python and SCons
         uses: ./.github/actions/godot-deps

@@ -218,6 +218,9 @@ namespace jsb
         HashMap<StringName, DeferredClassRegister> class_register_map_;
         StringName godot_primitive_map_[Variant::VARIANT_MAX];
 
+        // `godot.typeloader` 解析出来的模块地址，见 typeloader_module()
+        StringName typeloader_module_id_;
+
         internal::VariantInfoCollection variant_info_collection_;
 
     public:
@@ -353,6 +356,15 @@ namespace jsb
 
         jsb_force_inline const JavaScriptModuleCache& get_module_cache() const { return module_cache_; }
         jsb_force_inline JavaScriptModuleCache& get_module_cache() { return module_cache_; }
+
+        /**
+         * 内嵌的 `godot.typeloader` 模块，给类型绑定后的回调与 `godot` 模块的按需加载用。
+         *
+         * 第一次调用走统一的说明符解析（它现在是个内嵌模块，进缓存的模块地址是解析后的地址，不是
+         * 这个说明符），之后都按解析出来的地址直接查缓存。返回空表示内嵌运行期没跑起来，
+         * 或者那份模块自己加载失败。
+         */
+        const JavaScriptModule* typeloader_module();
 
         /**
          * [env thread only]
@@ -547,20 +559,6 @@ namespace jsb
         {
             const class IModuleLoader* loader = find_module_loader(p_module_id);
             return loader != nullptr && loader->has_named_exports();
-        }
-
-        template<typename T, typename... ArgumentTypes>
-        T& add_module_loader(const StringName& p_module_id, ArgumentTypes&&... p_args)
-        {
-            if (const HashMap<StringName, IModuleLoader*>::Iterator& it = module_loaders_.find(p_module_id))
-            {
-                JSB_LOG(Warning, "duplicated module loader %s", p_module_id);
-                memdelete(it->value);
-                module_loaders_.remove(it);
-            }
-            T* loader = memnew(T(std::forward<ArgumentTypes>(p_args)...));
-            module_loaders_.insert(p_module_id, loader);
-            return *loader;
         }
 
         class IModuleResolver* find_module_resolver(Environment* p_env, const String& p_referrer, const String& p_module_id, ModuleSourceInfo& r_source_info) const

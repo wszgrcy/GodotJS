@@ -114,6 +114,12 @@ bool GodotJSExportPlugin::export_raw_file(const String& p_path, bool p_remap)
 
 bool GodotJSExportPlugin::export_module_files(const jsb::JavaScriptModule& p_module, bool p_remap)
 {
+    // 内嵌模块的源码已经在引擎二进制里（模块地址用 `preset://` 前缀，见 jsb_node_module_hooks.cpp），
+    // 没有要打包的文件，也不是 res:// 下的文件，不用去读
+    if (p_module.source_info.source_filepath.begins_with("preset://"))
+    {
+        return true;
+    }
     if (!export_raw_file(p_module.source_info.source_filepath, p_remap))
     {
         JSB_EXPORTER_LOG(Error, "can't read JS source from %s", p_module.source_info.source_filepath);

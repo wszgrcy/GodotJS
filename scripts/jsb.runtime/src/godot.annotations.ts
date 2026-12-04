@@ -1,8 +1,9 @@
+// 内嵌模块按 CommonJS 读，只能剥类型不能转译：`export` 只用在纯类型上，对外要挂到 `exports` 上（集中在文件末尾）。
 import type * as Godot from "godot";
 import type * as GodotJsb from "godot-jsb";
 import type { ClassBinder, ExportOptions, RPCConfig } from "godot.annotations"; // Looks odd, but comes from godot.generated.d.ts i.e. codegen.
 
-import lib_api = require("godot.lib.api");
+const lib_api = require("godot.lib.api");
 
 const { jsb, proxy, FloatType, IntegerType, Node, PropertyHint, PropertyUsageFlags, ProxyTarget, Resource, Variant } =
     lib_api;
@@ -86,16 +87,16 @@ class TypePairPlaceholderImpl implements TypePairPlaceholder {
     }
 }
 
-export function EnumType(type: Record<string, string | number>): EnumPlaceholder {
+function EnumType(type: Record<string, string | number>): EnumPlaceholder {
     return new EnumPlaceholderImpl(type);
 }
 
-export function TypePair(key: VariantConstructor, value: VariantConstructor): TypePairPlaceholder {
+function TypePair(key: VariantConstructor, value: VariantConstructor): TypePairPlaceholder {
     return new TypePairPlaceholderImpl(key, value);
 }
 
 /** @deprecated Use createClassBinder() instead. */
-export function signal() {
+function signal() {
     return function (target: any, name: string) {
         legacy_decorators_check(name);
 
@@ -108,15 +109,15 @@ export function signal() {
 }
 
 /** @deprecated Use createClassBinder() instead. */
-export const ExportSignal = signal;
+const ExportSignal = signal;
 
 /** @deprecated Use createClassBinder() instead. */
-export function export_multiline() {
+function export_multiline() {
     return export_(Variant.Type.TYPE_STRING, { hint: PropertyHint.PROPERTY_HINT_MULTILINE_TEXT });
 }
 
 /** @deprecated Use createClassBinder() instead. */
-export const ExportMultiline = export_multiline;
+const ExportMultiline = export_multiline;
 
 function __export_range(
     type: Godot.Variant.Type,
@@ -133,81 +134,81 @@ function __export_range(
 }
 
 /** @deprecated Use createClassBinder() instead. */
-export function export_range(min: number, max: number, step: number = 1, ...extra_hints: string[]) {
+function export_range(min: number, max: number, step: number = 1, ...extra_hints: string[]) {
     return __export_range(Variant.Type.TYPE_FLOAT, min, max, step, ...extra_hints);
 }
 
 /** @deprecated Use createClassBinder() instead. */
-export const ExportRange = export_range;
+const ExportRange = export_range;
 
 /** @deprecated Use createClassBinder() instead. */
-export function export_range_i(min: number, max: number, step: number = 1, ...extra_hints: string[]) {
+function export_range_i(min: number, max: number, step: number = 1, ...extra_hints: string[]) {
     return __export_range(Variant.Type.TYPE_INT, min, max, step, ...extra_hints);
 }
 
 /** @deprecated Use createClassBinder() instead. */
-export const ExportIntRange = export_range_i;
+const ExportIntRange = export_range_i;
 
 /** String as a path to a file, custom filter provided as hint. */
 /** @deprecated Use createClassBinder() instead. */
-export function export_file(filter: string) {
+function export_file(filter: string) {
     return export_(Variant.Type.TYPE_STRING, { hint: PropertyHint.PROPERTY_HINT_FILE, hint_string: filter });
 }
 
 /** @deprecated Use createClassBinder() instead. */
-export const ExportFile = export_file;
+const ExportFile = export_file;
 
 /** @deprecated Use createClassBinder() instead. */
-export function export_dir(filter: string) {
+function export_dir(filter: string) {
     return export_(Variant.Type.TYPE_STRING, { hint: PropertyHint.PROPERTY_HINT_DIR, hint_string: filter });
 }
 
 /** @deprecated Use createClassBinder() instead. */
-export function export_global_file(filter: string) {
+function export_global_file(filter: string) {
     return export_(Variant.Type.TYPE_STRING, { hint: PropertyHint.PROPERTY_HINT_GLOBAL_FILE, hint_string: filter });
 }
 
 /** @deprecated Use createClassBinder() instead. */
-export const ExportGlobalFile = export_global_file;
+const ExportGlobalFile = export_global_file;
 
 /** @deprecated Use createClassBinder() instead. */
-export function export_global_dir(filter: string) {
+function export_global_dir(filter: string) {
     return export_(Variant.Type.TYPE_STRING, { hint: PropertyHint.PROPERTY_HINT_GLOBAL_DIR, hint_string: filter });
 }
 
 /** @deprecated Use createClassBinder() instead. */
-export const ExportGlobalDir = export_global_dir;
+const ExportGlobalDir = export_global_dir;
 
 /** @deprecated Use createClassBinder() instead. */
-export function export_exp_easing(hint?: "" | "attenuation" | "positive_only" | "attenuation,positive_only") {
+function export_exp_easing(hint?: "" | "attenuation" | "positive_only" | "attenuation,positive_only") {
     return export_(Variant.Type.TYPE_FLOAT, { hint: PropertyHint.PROPERTY_HINT_EXP_EASING, hint_string: hint });
 }
 
 // TODO: Godot's property hints make for a poor API. We should provide convenience methods to build them.
 /** @deprecated Use createClassBinder() instead. */
-export const ExportExpEasing = export_exp_easing;
+const ExportExpEasing = export_exp_easing;
 
 /**
  * A Shortcut for `export_(Variant.Type.TYPE_ARRAY, { class_: clazz })`
  */
 /** @deprecated Use createClassBinder() instead. */
-export function export_array(clazz: ClassSpecifier) {
+function export_array(clazz: ClassSpecifier) {
     return export_(Variant.Type.TYPE_ARRAY, { class_: clazz });
 }
 
 /** @deprecated Use createClassBinder() instead. */
-export const ExportArray = export_array;
+const ExportArray = export_array;
 
 /**
  * A Shortcut for exporting a dictionary { class_: [key_class, value_class] })`
  */
 /** @deprecated Use createClassBinder() instead. */
-export function export_dictionary(key_class: VariantConstructor, value_class: VariantConstructor) {
+function export_dictionary(key_class: VariantConstructor, value_class: VariantConstructor) {
     return export_(Variant.Type.TYPE_DICTIONARY, { class_: TypePair(key_class, value_class) });
 }
 
 /** @deprecated Use createClassBinder() instead. */
-export const ExportDictionary = export_dictionary;
+const ExportDictionary = export_dictionary;
 
 function get_hint_string_for_enum(enum_type: Record<string, string | number>): string {
     const enum_vs: Array<string> = [];
@@ -251,8 +252,8 @@ function get_hint_string(clazz: any): string {
             } else if (clazz === String) {
                 return Variant.Type.TYPE_STRING + ":";
             } else {
-                if (typeof (<any>clazz).__builtin_type__ === "number") {
-                    return (<any>clazz).__builtin_type__ + ":";
+                if (typeof (clazz as any).__builtin_type__ === "number") {
+                    return (clazz as any).__builtin_type__ + ":";
                 } else {
                     throw new Error("the given parameters are not supported or not implemented");
                 }
@@ -281,18 +282,18 @@ function get_hint_string(clazz: any): string {
 }
 
 /** @deprecated Use createClassBinder() instead. */
-export function export_object(clazz: GObjectConstructor) {
+function export_object(clazz: GObjectConstructor) {
     return export_(VariantTypeObject, { class_: clazz });
 }
 
 /** @deprecated Use createClassBinder() instead. */
-export const ExportObject = export_object;
+const ExportObject = export_object;
 
 /**
  * [low level export]
  * @deprecated Use createClassBinder() instead.
  * */
-export function export_(
+function export_(
     type: Godot.Variant.Type,
     details?: {
         class_?: ClassSpecifier;
@@ -371,7 +372,7 @@ export function export_(
 }
 
 /** @deprecated Use createClassBinder() instead. */
-export function Export(
+function Export(
     type: Godot.Variant.Type,
     details?: {
         class?: ClassSpecifier;
@@ -396,7 +397,7 @@ export function Export(
  * Exporting is done by using the `@export_var` (or `@export_`) annotation.
  */
 /** @deprecated Use createClassBinder() instead. */
-export function export_var(
+function export_var(
     type: Godot.Variant.Type,
     details?: {
         class_?: ClassSpecifier;
@@ -409,13 +410,13 @@ export function export_var(
 }
 
 /** @deprecated Use createClassBinder() instead. */
-export const ExportVar = export_var;
+const ExportVar = export_var;
 
 /**
  * NOTE only int value enums are allowed
  */
 /** @deprecated Use createClassBinder() instead. */
-export function export_enum(enum_type: Record<string, string | number>) {
+function export_enum(enum_type: Record<string, string | number>) {
     return function (target: any, name: string) {
         legacy_decorators_check(name);
 
@@ -434,13 +435,13 @@ export function export_enum(enum_type: Record<string, string | number>) {
 }
 
 /** @deprecated Use createClassBinder() instead. */
-export const ExportEnum = export_enum;
+const ExportEnum = export_enum;
 
 /**
  * NOTE only int value enums are allowed
  */
 /** @deprecated Use createClassBinder() instead. */
-export function export_flags(enum_type: Record<string, string | number>) {
+function export_flags(enum_type: Record<string, string | number>) {
     return function (target: any, name: string) {
         legacy_decorators_check(name);
 
@@ -467,10 +468,10 @@ export function export_flags(enum_type: Record<string, string | number>) {
 }
 
 /** @deprecated Use createClassBinder() instead. */
-export const ExportFlags = export_flags;
+const ExportFlags = export_flags;
 
 /** @deprecated Use createClassBinder() instead. */
-export function rpc(config?: RPCConfig) {
+function rpc(config?: RPCConfig) {
     return function (target: any, name: string) {
         legacy_decorators_check(name);
 
@@ -492,14 +493,14 @@ export function rpc(config?: RPCConfig) {
 }
 
 /** @deprecated Use createClassBinder() instead. */
-export const Rpc = rpc;
+const Rpc = rpc;
 
 /**
  * auto initialized on ready (before _ready called)
  *
  * @deprecated Use createClassBinder() instead.
  */
-export function onready(evaluator: string) {
+function onready(evaluator: string) {
     return function (target: any, name: string) {
         legacy_decorators_check(name);
 
@@ -513,10 +514,10 @@ export function onready(evaluator: string) {
 }
 
 /** @deprecated Use createClassBinder() instead. */
-export const OnReady = onready;
+const OnReady = onready;
 
 /** @deprecated Use createClassBinder() instead. */
-export function tool() {
+function tool() {
     return function (target: any, name: undefined) {
         legacy_decorators_check(name);
 
@@ -525,10 +526,10 @@ export function tool() {
 }
 
 /** @deprecated Use createClassBinder() instead. */
-export const Tool = tool;
+const Tool = tool;
 
 /** @deprecated Use createClassBinder() instead. */
-export function icon(path: string) {
+function icon(path: string) {
     return function (target: any, name: undefined) {
         legacy_decorators_check(name);
 
@@ -537,10 +538,10 @@ export function icon(path: string) {
 }
 
 /** @deprecated Use createClassBinder() instead. */
-export const Icon = icon;
+const Icon = icon;
 
 /** @deprecated Use createClassBinder() instead. */
-export function deprecated(message?: string) {
+function deprecated(message?: string) {
     return function (target: any, name?: string) {
         legacy_decorators_check(name);
 
@@ -558,10 +559,10 @@ export function deprecated(message?: string) {
 }
 
 /** @deprecated Use createClassBinder() instead. */
-export const Deprecated = deprecated;
+const Deprecated = deprecated;
 
 /** @deprecated Use createClassBinder() instead. */
-export function experimental(message?: string) {
+function experimental(message?: string) {
     return function (target: any, name?: string) {
         legacy_decorators_check(name);
 
@@ -579,10 +580,10 @@ export function experimental(message?: string) {
 }
 
 /** @deprecated Use createClassBinder() instead. */
-export const Experimental = experimental;
+const Experimental = experimental;
 
 /** @deprecated Use createClassBinder() instead. */
-export function help(message?: string) {
+function help(message?: string) {
     return function (target: any, name?: string) {
         legacy_decorators_check(name);
 
@@ -600,7 +601,7 @@ export function help(message?: string) {
 }
 
 /** @deprecated Use createClassBinder() instead. */
-export const Help = help;
+const Help = help;
 
 export type ClassMemberDecorator<RestrictedContext extends ClassMemberDecoratorContext = ClassMemberDecoratorContext> =
     <Context extends RestrictedContext>(
@@ -663,7 +664,7 @@ export type ClassValueMemberDecoratorContext<This = unknown, Value = unknown> =
 
 type OnReadyAssignment<T = unknown, R = unknown> = (this: T, self: T) => R;
 
-export function createClassBinder(): ClassBinder {
+function createClassBinder(): ClassBinder {
     const signal_names: string[] = [];
     const property_info_map: Record<string, GodotJsb.ScriptPropertyInfo> = {};
     const rpc_map: Record<string, RPCConfig> = {};
@@ -1206,3 +1207,62 @@ export function createClassBinder(): ClassBinder {
         }),
     );
 }
+
+/**
+ * 对外名字集中在文件末尾挂到 `exports` 上，不用 `export const`：Node 转译时会给模块内的常量
+ * 加上“先声明后赋值”的检查（TDZ），像 `const ExportSignal = signal;` 这种互相引用的写法就会报错。
+ */
+// helpers
+exports.EnumType = EnumType;
+exports.TypePair = TypePair;
+// signals
+exports.signal = signal;
+exports.ExportSignal = ExportSignal;
+// export hints
+exports.export_multiline = export_multiline;
+exports.ExportMultiline = ExportMultiline;
+exports.export_range = export_range;
+exports.ExportRange = ExportRange;
+exports.export_range_i = export_range_i;
+exports.ExportIntRange = ExportIntRange;
+exports.export_file = export_file;
+exports.ExportFile = ExportFile;
+exports.export_dir = export_dir;
+exports.export_global_file = export_global_file;
+exports.ExportGlobalFile = ExportGlobalFile;
+exports.export_global_dir = export_global_dir;
+exports.ExportGlobalDir = ExportGlobalDir;
+exports.export_exp_easing = export_exp_easing;
+exports.ExportExpEasing = ExportExpEasing;
+exports.export_array = export_array;
+exports.ExportArray = ExportArray;
+exports.export_dictionary = export_dictionary;
+exports.ExportDictionary = ExportDictionary;
+exports.export_object = export_object;
+exports.ExportObject = ExportObject;
+exports.export_ = export_;
+exports.Export = Export;
+exports.export_var = export_var;
+exports.ExportVar = ExportVar;
+exports.export_enum = export_enum;
+exports.ExportEnum = ExportEnum;
+exports.export_flags = export_flags;
+exports.ExportFlags = ExportFlags;
+// rpc
+exports.rpc = rpc;
+exports.Rpc = Rpc;
+// other features
+exports.onready = onready;
+exports.OnReady = OnReady;
+exports.tool = tool;
+exports.Tool = Tool;
+exports.icon = icon;
+exports.Icon = Icon;
+exports.deprecated = deprecated;
+exports.Deprecated = Deprecated;
+exports.experimental = experimental;
+exports.Experimental = Experimental;
+exports.help = help;
+exports.Help = Help;
+// bind class members, this is the recommended API
+exports.createClassBinder = createClassBinder;

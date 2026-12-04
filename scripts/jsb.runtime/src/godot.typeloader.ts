@@ -1,4 +1,8 @@
 /**
+ * 内嵌模块按 CommonJS 读，只能剥类型不能转译：对外挂在 `exports` 上，`export` 关键字只用在纯类型上。
+ */
+
+/**
  * @param type the loaded type or function in godot module
  */
 export type TypeLoadedCallback = (type: any) => void;
@@ -54,7 +58,7 @@ function _on_type_loaded(type_name: string, callback: TypeLoadedCallback) {
 
 // callback on a godot type loaded by jsb_godot_module_loader.
 // each callback will be called only once.
-export function on_type_loaded(type_name: string | string[], callback: TypeLoadedCallback) {
+function on_type_loaded(type_name: string | string[], callback: TypeLoadedCallback) {
     if (typeof type_name === "string") {
         _on_type_loaded(type_name, callback);
     } else if (Array.isArray(type_name)) {
@@ -67,6 +71,8 @@ export function on_type_loaded(type_name: string | string[], callback: TypeLoade
 }
 
 // callback on a godot type loaded by jsb_godot_module_loader
+exports.on_type_loaded = on_type_loaded;
+
 exports._mod_proxy_ = function (
     builtin_symbols: { [key in string]?: symbol },
     type_loader_func: (type_name: string) => any,

@@ -61,12 +61,6 @@ jobs:
           lfs: true
           submodules: recursive
 
-      - name: Download scripts/out
-        uses: actions/download-artifact@v8
-        with:
-          name: scripts-out
-          path: ${{github.workspace}}/modules/GodotJS/scripts/out
-
       - name: Download impl/web/js
         if: matrix.engine == 'browser'
         uses: actions/download-artifact@v8

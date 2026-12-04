@@ -65,12 +65,6 @@ jobs:
           cache-name: windows-${{ matrix.target }}-${{inputs.version}}-${{ matrix.engine }}
         continue-on-error: true
 
-      - name: Download scripts/out
-        uses: actions/download-artifact@v8
-        with:
-          name: scripts-out
-          path: ${{github.workspace}}/modules/GodotJS/scripts/out
-
       - name: Setup Python and SCons
         uses: ./.github/actions/godot-deps
 

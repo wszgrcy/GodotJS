@@ -418,4 +418,6 @@ const api = new Proxy(
  * ensure that the library will function at runtime for all projects irrespective of whether they have camel-case
  * bindings enabled.
  */
-export = api;
+// 内嵌模块按 CommonJS 读，而且只能剥类型不能转译：整个 API 对象直接挂到 module.exports 上，
+// 调用方才能写成 `const { jsb } = require("godot.lib.api")`。
+module.exports = api;

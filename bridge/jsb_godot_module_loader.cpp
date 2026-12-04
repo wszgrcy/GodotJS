@@ -142,8 +142,15 @@ namespace jsb
     {
         if (!loader_.IsEmpty()) return loader_.Get(p_env->get_isolate());
         const v8::Local<v8::Context> context = p_env->get_context();
-        const JavaScriptModule* typeloader = p_env->get_module_cache().find(jsb_string_name(godot_typeloader));
-        jsb_check(typeloader != nullptr);
+        // `godot.typeloader` 是个内嵌模块，走 Environment 里那份带缓存的查询（见 typeloader_module()）
+        const JavaScriptModule* typeloader = p_env->typeloader_module();
+        if (typeloader == nullptr)
+        {
+            // 内嵌运行期没跑起来的环境会走到这里（Shadow 环境没有 Node 环境，读不了要靠剥类型的源码）。
+            // 没有这份代理就一个类都给不出去，报错交回调用方，不能当成已经拿到代理。
+            impl::Helper::throw_error(p_env->get_isolate(), "godot.typeloader is not loaded, no godot class can be resolved");
+            return {};
+        }
         const v8::Local<v8::Value> typeloader_exports = typeloader->exports.Get(p_env->get_isolate());
         jsb_check(!typeloader_exports.IsEmpty() && typeloader_exports->IsObject());
         // not using string cache, as it's run only once

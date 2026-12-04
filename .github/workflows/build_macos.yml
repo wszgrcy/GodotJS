@@ -25,7 +25,6 @@ env:
     strict_checks=yes
     module_text_server_fb_enabled=yes
     "accesskit_sdk_path=${{ github.workspace }}/${{ inputs.version_mm == '4.5' && 'accesskit-c-0.17.0' || (inputs.version_mm == '4.6' && 'accesskit-c-0.18.0' || 'accesskit-c-0.22.3') }}"
-    skip_js_runtime=yes
 
 jobs:
   build-macos:
@@ -130,12 +129,6 @@ jobs:
             echo "::warning::macOS: ANGLE installation failed, building without ANGLE support."
             echo "ANGLE_ENABLED=no" >> "$GITHUB_OUTPUT"
           fi
-
-      - name: Download scripts/out
-        uses: actions/download-artifact@v8
-        with:
-          name: scripts-out
-          path: ${{github.workspace}}/modules/GodotJS/scripts/out
 
       # 测试构建：带 tests=yes，C++ 单测就编在这个 editor 里，靠 `--test` 跑。
       # 不管是不是发版，这两步都一样，缓存只认这一种参数。

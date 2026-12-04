@@ -26,7 +26,6 @@ env:
     module_text_server_fb_enabled=yes
     tests=no
     debug_symbols=no
-    skip_js_runtime=yes
 
 jobs:
   ios-template:
@@ -62,12 +61,6 @@ jobs:
         continue-on-error: true
         with:
           cache-name: ios-${{ matrix.target }}-${{inputs.version}}-${{ matrix.engine }}
-
-      - name: Download scripts/out
-        uses: actions/download-artifact@v8
-        with:
-          name: scripts-out
-          path: ${{github.workspace}}/modules/GodotJS/scripts/out
 
       - name: Setup Python and SCons
         uses: ./.github/actions/godot-deps

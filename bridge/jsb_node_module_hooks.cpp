@@ -1,5 +1,87 @@
 #include "jsb_node_module_hooks.h"
 
+#include "../jsb_project_preset.h"
+
+namespace jsb
+{
+    namespace
+    {
+        /**
+         * 内嵌模块的名字表：这些说明符不查项目目录，直接取内嵌源里的同名条目（条目名就是模块名）；
+         * 源码是 GodotJS 自己的运行期源文件，构建时按同样的名字嵌进二进制，名字与文件的对应关系
+         * 在 SCsub 的 preset 配置里。这一段不碰 Node，所以没有 Node 环境的构建也能用（导出资源时要问）。
+         */
+        constexpr const char* const kEmbeddedRuntimeModules[] = {
+            "godot.lib.api",
+            "godot.typeloader",
+            "godot.annotations",
+            "jsb.core",
+            "jsb.inject",
+        };
+
+#ifdef TOOLS_ENABLED
+        constexpr const char* const kEmbeddedEditorModules[] = {
+            "jsb.editor.main",
+            "jsb.editor.codegen",
+        };
+#endif
+
+        /** 这个名字在内嵌模块表里吗（源码没读，只查名字） */
+        bool in_embedded_module_table(const String& p_name)
+        {
+            for (const char* const name : kEmbeddedRuntimeModules)
+            {
+                if (p_name == name)
+                {
+                    return true;
+                }
+            }
+#ifdef TOOLS_ENABLED
+            for (const char* const name : kEmbeddedEditorModules)
+            {
+                if (p_name == name)
+                {
+                    return true;
+                }
+            }
+#endif
+            return false;
+        }
+
+        /** 从内嵌源里读一份源码（先找运行期那份，再找编辑器那份） */
+        bool read_preset_source(const String& p_name, String& r_source)
+        {
+            jsb::internal::PresetSource preset = GodotJSProjectPreset::get_source_rt(p_name);
+#ifdef TOOLS_ENABLED
+            if (!preset.is_valid())
+            {
+                preset = GodotJSProjectPreset::get_source_ed(p_name);
+            }
+#endif
+            size_t len = 0;
+            const char* data = preset.get_data(len);
+            if (data == nullptr || len == 0 || len > (size_t) INT32_MAX)
+            {
+                return false;
+            }
+            r_source = String::utf8(data, (int) len);
+            return true;
+        }
+
+        /** 名字是内嵌模块就把源码读出来 */
+        bool read_embedded_module(const String& p_name, String& r_source)
+        {
+            return in_embedded_module_table(p_name) && read_preset_source(p_name, r_source);
+        }
+    } // namespace
+
+    bool is_embedded_module_name(const String& p_name)
+    {
+        return in_embedded_module_table(p_name);
+    }
+
+} // namespace jsb
+
 #if JSB_WITH_NODE
 
 #include "jsb_environment.h"
@@ -18,7 +100,34 @@ namespace jsb
         // 这段不能碰 node 的东西，才两边都能用。
         constexpr char kModuleMapSource[] = R"JS(
 (() => {
-	const PROTOCOLS = ["res", "user"];
+	const PROTOCOLS = ["res", "user", "preset"];
+
+	// ---- 内嵌模块 ----
+	//
+	// GodotJS 自己的运行期模块（`godot.lib.api`、`jsb.inject` 这些）不来自项目目录，源码在构建时
+	// 就嵌进了引擎二进制。名字能不能在这儿命中，由 C++ 那份表回答（装这段脚本之前挂在 globalThis 上），
+	// 读源码用的是同一份入口。
+	//
+	// 这些模块一律按 CommonJS + 剥类型读：源码里用 require / exports 写，类型标注由 Node 抹掉。
+	// 模块地址用 `preset://` 这个协议，是为了跟项目里的文件区分开：导出资源时它不参与打包，
+	// 模块 id 也不会跟项目里的同名文件混在一起。
+	const PRESET_PROTOCOL = "preset://";
+	const PRESET_FORMAT = "commonjs-typescript";
+	const presetSourceQuery = globalThis.__jsbPresetSource ?? null;
+
+	/** 内嵌模块的源码；名字不是内嵌模块（或者含斜杠，内嵌模块的名字就是模块名本身）返回 null */
+	function presetSource(name) {
+		if (presetSourceQuery === null || typeof name !== "string" || name.indexOf("/") >= 0) {
+			return null;
+		}
+		const source = presetSourceQuery(name);
+		return typeof source === "string" ? source : null;
+	}
+
+	/** `preset://<模块名>` → 模块名；不是内嵌地址返回 null */
+	function presetNameOf(spec) {
+		return spec.startsWith(PRESET_PROTOCOL) ? spec.slice(PRESET_PROTOCOL.length) : null;
+	}
 
 	/** 资源路径的协议根（`res://` / `user://`）；磁盘路径就是根目录 `/` */
 	function protocolRoot(spec) {
@@ -102,7 +211,11 @@ namespace jsb
 	}
 
 	function fileExists(spec) {
-		return spec ? godotFileAccess().file_exists(spec) : false;
+		// 内嵌模块不是文件，别拿 `preset://` 去问 FileAccess（FileAccess 认不出这个协议）
+		if (!spec || presetNameOf(spec) !== null) {
+			return false;
+		}
+		return godotFileAccess().file_exists(spec);
 	}
 
 	const jsonCache = new Map();
@@ -370,6 +483,10 @@ namespace jsb
 
 	/** 裸说明符（papaparse、@scope/pkg/sub、libs/lib-probe） */
 	function probeBare(parentSpec, specifier) {
+		// 内嵌模块先排：这几个名字是引擎运行期自己在用的，不能被项目里的同名包或者同名文件顶掉
+		if (presetSource(specifier) !== null) {
+			return PRESET_PROTOCOL + specifier;
+		}
 		for (const modules of nodeModulesChain(parentSpec)) {
 			const hit = probeInRoot(modules, specifier);
 			if (hit !== null) {
@@ -447,6 +564,9 @@ namespace jsb
 	 * 类型声明文件不是模块，返 null。
 	 */
 	function formatOf(spec, packageJsonPath) {
+		if (presetNameOf(spec) !== null) {
+			return PRESET_FORMAT;
+		}
 		if (isTypeDeclaration(spec)) {
 			return null;
 		}
@@ -519,11 +639,16 @@ namespace jsb
 		},
 		/** 这个文件按哪种格式读；文件不存在或者不是模块时返回 null */
 		format(spec) {
+			if (presetNameOf(spec) !== null) {
+				return presetSource(presetNameOf(spec)) === null ? null : PRESET_FORMAT;
+			}
 			if (!fileExists(spec)) {
 				return null;
 			}
 			return formatOf(spec, packageJsonOf(spec));
 		},
+		/** 内嵌模块的源码；不是内嵌模块返回 null */
+		presetSource,
 		isESModule(format) {
 			return isESModuleFormat(format);
 		},
@@ -563,7 +688,13 @@ namespace jsb
 		throw new Error("this Node build does not provide module.registerHooks()");
 	}
 
-	const PROTOCOLS = ["res", "user"];
+	const PROTOCOLS = ["res", "user", "preset"];
+	const PRESET_PROTOCOL = "preset://";
+
+	/** `preset://<模块名>` → 模块名；不是内嵌地址返回 null */
+	function presetNameOf(spec) {
+		return spec.startsWith(PRESET_PROTOCOL) ? spec.slice(PRESET_PROTOCOL.length) : null;
+	}
 	// GodotJS 自己供的模块：Node 的加载器不认识这两个名字，用一层 CommonJS 外壳转给引擎的 require。
 	// 这里显式写 globalThis.require：Node 会往 CommonJS 模块里塞一个自己的 require，写裸名会被它盖掉。
 	const ENGINE_MODULE_PREFIX = "godotjs:engine/";
@@ -780,6 +911,15 @@ namespace jsb
 			if (spec === null) {
 				return nextLoad(url, context);
 			}
+			// 内嵌模块：源码在引擎二进制里，不在任何目录里
+			const presetName = presetNameOf(spec);
+			if (presetName !== null) {
+				const source = moduleMap.presetSource(presetName);
+				if (source === null) {
+					throw new Error(`GodotJS: the embedded module '${presetName}' is not in this engine build`);
+				}
+				return { format: moduleMap.format(spec), source, shortCircuit: true };
+			}
 			if (!fileExists(spec)) {
 				throw new Error(`GodotJS: no such module file: ${spec}`);
 			}
@@ -878,6 +1018,25 @@ namespace jsb
             const String name = impl::Helper::to_string(isolate, info[0]);
             info.GetReturnValue().Set(env->module_has_named_exports(name));
         }
+        /** 脚本问某个名字是不是内嵌模块（源码嵌在引擎二进制里），并取回源码；不是则返回 undefined */
+        void embedded_module_source(const v8::FunctionCallbackInfo<v8::Value>& info)
+        {
+            v8::Isolate* isolate = info.GetIsolate();
+            if (info.Length() < 1 || !info[0]->IsString())
+            {
+                info.GetReturnValue().SetUndefined();
+                return;
+            }
+            const v8::HandleScope handle_scope(isolate);
+            const String name = impl::Helper::to_string(isolate, info[0]);
+            String source;
+            if (!read_embedded_module(name, source))
+            {
+                info.GetReturnValue().SetUndefined();
+                return;
+            }
+            info.GetReturnValue().Set(impl::Helper::new_string(isolate, source));
+        }
     } // namespace
 
     bool install_node_module_hooks(Environment* p_env)
@@ -893,6 +1052,12 @@ namespace jsb
         const v8::Local<v8::Function> has_named_exports = JSB_NEW_FUNCTION(context, module_has_named_exports, {});
         context->Global()
                 ->Set(context, impl::Helper::new_string_ascii(isolate, "__jsbModuleHasNamedExports"), has_named_exports)
+                .Check();
+
+        // 内嵌模块的查询入口（名字 -> 源码），上面的映射段和加载钩子都用它
+        const v8::Local<v8::Function> preset_source = JSB_NEW_FUNCTION(context, embedded_module_source, {});
+        context->Global()
+                ->Set(context, impl::Helper::new_string_ascii(isolate, "__jsbPresetSource"), preset_source)
                 .Check();
 
         // 说明符的搜索路径（工程根、res://node_modules、项目设置里额外加的），

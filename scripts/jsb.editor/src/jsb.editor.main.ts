@@ -1,7 +1,8 @@
 // entry point (editor only)
-import { OS, PackedStringArray } from "godot";
+// 内嵌模块按 CommonJS 读，只能剥类型不能转译：对外挂在 `exports` 上。
+const { OS, PackedStringArray } = require("godot");
 
-export function auto_complete(pattern: string): PackedStringArray {
+function auto_complete(pattern: string): PackedStringArray {
     let results = new PackedStringArray();
     if (typeof pattern !== "string") {
         return results;
@@ -30,3 +31,5 @@ export function auto_complete(pattern: string): PackedStringArray {
     }
     return results;
 }
+
+exports.auto_complete = auto_complete;

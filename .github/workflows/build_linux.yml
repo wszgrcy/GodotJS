@@ -29,7 +29,6 @@ env:
     strict_checks=yes
     module_text_server_fb_enabled=yes
     "accesskit_sdk_path=${{ github.workspace }}/${{ inputs.version_mm == '4.5' && 'accesskit-c-0.17.0' || (inputs.version_mm == '4.6' && 'accesskit-c-0.18.0' || 'accesskit-c-0.22.3') }}"
-    skip_js_runtime=yes
 #  ASAN_OPTIONS: color=always:print_suppressions=1:suppressions=${{ github.workspace }}/misc/error_suppressions/asan.txt
 #  LSAN_OPTIONS: color=always:print_suppressions=1:suppressions=${{ github.workspace }}/misc/error_suppressions/lsan.txt
 #  TSAN_OPTIONS: color=always:print_suppressions=1:suppressions=${{ github.workspace }}/misc/error_suppressions/tsan.txt
@@ -79,12 +78,6 @@ jobs:
         with:
           cache-name: linux-${{ env.RUNNER_TAG }}-${{ matrix.target }}-${{inputs.version}}-${{ matrix.engine }}
         continue-on-error: true
-
-      - name: Download scripts/out
-        uses: actions/download-artifact@v8
-        with:
-          name: scripts-out
-          path: ${{github.workspace}}/modules/GodotJS/scripts/out
 
       - name: Setup Python and SCons
         uses: ./.github/actions/godot-deps
@@ -255,12 +248,6 @@ jobs:
         with:
           cache-name: linux-${{ env.RUNNER_TAG }}-asan-${{inputs.version}}-v8
         continue-on-error: true
-
-      - name: Download scripts/out
-        uses: actions/download-artifact@v8
-        with:
-          name: scripts-out
-          path: ${{github.workspace}}/modules/GodotJS/scripts/out
 
       - name: Setup Python and SCons
         uses: ./.github/actions/godot-deps

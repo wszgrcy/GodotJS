@@ -1,3 +1,4 @@
+// 内嵌模块按 CommonJS 读，只能剥类型不能转译：`export` 只用在纯类型上，对外要挂到 `exports` 上（集中在文件末尾）。
 import type {
     ExtractValueKeys,
     FileAccess,
@@ -1277,28 +1278,32 @@ class IndentWriter extends BufferingWriter {
     }
 }
 
-export enum DescriptorType {
-    Godot,
-    User,
-    FunctionLiteral,
-    ObjectLiteral,
-    StringLiteral,
-    NumericLiteral,
-    BooleanLiteral,
-    Union,
-    Intersection,
-    Conditional,
-    Tuple,
-    Infer,
-    Mapped,
-    Indexed,
-}
+/**
+ * 描述对象里 `type` 字段的取值。这些数字要跟 C++ 一边走（weaver-editor/jsb_editor_helper.cpp 里按同样的
+ * 顺序写了一份），所以显式写出来，不要靠顺序自增。
+ */
+const DescriptorType = {
+    Godot: 0,
+    User: 1,
+    FunctionLiteral: 2,
+    ObjectLiteral: 3,
+    StringLiteral: 4,
+    NumericLiteral: 5,
+    BooleanLiteral: 6,
+    Union: 7,
+    Intersection: 8,
+    Conditional: 9,
+    Tuple: 10,
+    Infer: 11,
+    Mapped: 12,
+    Indexed: 13,
+} as const;
 
 /**
  * Reference to a built-in type, either declared in the 'godot' namespace, or available as part of the standard library.
  */
 export type GodotTypeDescriptor = GDictionary<{
-    type: DescriptorType.Godot;
+    type: typeof DescriptorType.Godot;
     name: string;
     /**
      * Generic arguments.
@@ -1311,7 +1316,7 @@ export type GodotTypeDescriptor = GDictionary<{
  * where the type is declared/exported.
  */
 export type UserTypeDescriptor = GDictionary<{
-    type: DescriptorType.User;
+    type: typeof DescriptorType.User;
     /**
      * res:// style path to the TypeScript module where this type is exported.
      */
@@ -1343,7 +1348,7 @@ export type ParameterDescriptor = GDictionary<{
 }>;
 
 export type FunctionLiteralTypeDescriptor = GDictionary<{
-    type: DescriptorType.FunctionLiteral;
+    type: typeof DescriptorType.FunctionLiteral;
     generics?: GArray<GenericParameterDescriptor>;
     parameters?: GArray<ParameterDescriptor>;
     returns?: TypeDescriptor;
@@ -1353,7 +1358,7 @@ export type OptionalTypeDescriptor<Descriptor extends GDictionary> =
     Descriptor extends GDictionary<infer T> ? GDictionary<T & { optional?: boolean }> : never;
 
 export type ObjectLiteralTypeDescriptor = GDictionary<{
-    type: DescriptorType.ObjectLiteral;
+    type: typeof DescriptorType.ObjectLiteral;
     properties?: GDictionary<Partial<Record<string, OptionalTypeDescriptor<TypeDescriptor>>>>;
     index?: GDictionary<{
         key: TypeDescriptor;
@@ -1362,18 +1367,18 @@ export type ObjectLiteralTypeDescriptor = GDictionary<{
 }>;
 
 export type StringLiteralTypeDescriptor = GDictionary<{
-    type: DescriptorType.StringLiteral;
+    type: typeof DescriptorType.StringLiteral;
     value: string;
     template?: boolean; // Indicates whether the literal represents a template literal denoted by backticks.
 }>;
 
 export type NumberLiteralTypeDescriptor = GDictionary<{
-    type: DescriptorType.NumericLiteral;
+    type: typeof DescriptorType.NumericLiteral;
     value: number;
 }>;
 
 export type BooleanLiteralTypeDescriptor = GDictionary<{
-    type: DescriptorType.BooleanLiteral;
+    type: typeof DescriptorType.BooleanLiteral;
     value: boolean;
 }>;
 
@@ -1383,27 +1388,27 @@ export type TupleElementDescriptor = GDictionary<{
 }>;
 
 export type TupleTypeDescriptor = GDictionary<{
-    type: DescriptorType.Tuple;
+    type: typeof DescriptorType.Tuple;
     elements: GArray<TupleElementDescriptor>; // Represents the types and optional names of each element in the tuple.
 }>;
 
 export type UnionTypeDescriptor = GDictionary<{
-    type: DescriptorType.Union;
+    type: typeof DescriptorType.Union;
     types: GArray<TypeDescriptor>;
 }>;
 
 export type IntersectionTypeDescriptor = GDictionary<{
-    type: DescriptorType.Intersection;
+    type: typeof DescriptorType.Intersection;
     types: GArray<TypeDescriptor>;
 }>;
 
 export type InferTypeDescriptor = GDictionary<{
-    type: DescriptorType.Infer;
+    type: typeof DescriptorType.Infer;
     name: string; // The name of the inferred type (e.g., `U` in `infer U`).
 }>;
 
 export type ConditionalTypeDescriptor = GDictionary<{
-    type: DescriptorType.Conditional;
+    type: typeof DescriptorType.Conditional;
     check: TypeDescriptor;
     extends: TypeDescriptor;
     true: TypeDescriptor;
@@ -1411,7 +1416,7 @@ export type ConditionalTypeDescriptor = GDictionary<{
 }>;
 
 export type MappedTypeDescriptor = GDictionary<{
-    type: DescriptorType.Mapped;
+    type: typeof DescriptorType.Mapped;
     key: string;
     in: TypeDescriptor;
     as?: TypeDescriptor;
@@ -1419,7 +1424,7 @@ export type MappedTypeDescriptor = GDictionary<{
 }>;
 
 export type IndexedTypeDescriptor = GDictionary<{
-    type: DescriptorType.Indexed;
+    type: typeof DescriptorType.Indexed;
     base: TypeDescriptor;
     index: TypeDescriptor;
 }>;
@@ -1445,16 +1450,19 @@ export type TypeDescriptor =
  */
 export type NodeTypeDescriptorPathMap = GDictionary<Partial<Record<string, TypeDescriptor>>>;
 
-export enum CodeGenType {
-    ScriptNodeTypeDescriptor,
-    ScriptResourceTypeDescriptor,
-}
+/**
+ * 代码生成请求里 `type` 字段的取值，同样要跟 C++ 那份对得上（见 DescriptorType 上的说明）。
+ */
+const CodeGenType = {
+    ScriptNodeTypeDescriptor: 0,
+    ScriptResourceTypeDescriptor: 1,
+} as const;
 
 /**
  * Handle a NodeTypeDescriptorCodeGenRequest to overwrite the generated type for nodes using this script.
  */
 export type ScriptNodeTypeDescriptorCodeGenRequest = GDictionary<{
-    type: CodeGenType.ScriptNodeTypeDescriptor;
+    type: typeof CodeGenType.ScriptNodeTypeDescriptor;
     node: Node;
     children: NodeTypeDescriptorPathMap;
 }>;
@@ -1463,7 +1471,7 @@ export type ScriptNodeTypeDescriptorCodeGenRequest = GDictionary<{
  * Handle a ScriptResourceTypeDescriptorCodeGenRequest to overwrite the generated type for resources using this script.
  */
 export type ScriptResourceTypeDescriptorCodeGenRequest = GDictionary<{
-    type: CodeGenType.ScriptResourceTypeDescriptor;
+    type: typeof CodeGenType.ScriptResourceTypeDescriptor;
     resource: Resource;
 }>;
 
@@ -3086,7 +3094,7 @@ class FileSplitter {
     }
 }
 
-export class TypeDB {
+class TypeDB {
     singletons: { [name: string]: GodotJsb.editor.SingletonInfo } = {};
     classes: { [name: string]: GodotJsb.editor.ClassInfo } = {};
     primitive_types: { [name: string]: GodotJsb.editor.PrimitiveClassInfo } = {};
@@ -3122,7 +3130,7 @@ export class TypeDB {
     find_doc(class_name: string): GodotJsb.editor.ClassDoc | undefined {
         let class_doc = this.class_docs[class_name];
         if (typeof class_doc === "object") {
-            return <GodotJsb.editor.ClassDoc>class_doc;
+            return class_doc as GodotJsb.editor.ClassDoc;
         }
         if (typeof class_doc === "boolean") {
             return undefined;
@@ -3411,7 +3419,7 @@ export class TypeDB {
 }
 
 // d.ts generator
-export class TSDCodeGen {
+class TSDCodeGen {
     private _split_index: number;
     private _out_dir: string;
     private _splitter: FileSplitter | undefined;
@@ -3819,7 +3827,7 @@ interface NodeHierarchy {
     children: Record<string, NodeHierarchy>;
 }
 
-export class SceneTSDCodeGen {
+class SceneTSDCodeGen {
     private _out_dir: string;
     private _scene_paths: string[];
     private _types: TypeDB;
@@ -3920,7 +3928,7 @@ export class SceneTSDCodeGen {
     }
 }
 
-export class ResourceTSDCodeGen {
+class ResourceTSDCodeGen {
     private _out_dir: string;
     private _resource_paths: string[];
     private _script_extensions: string[];
@@ -4079,3 +4087,14 @@ export class ResourceTSDCodeGen {
         }
     }
 }
+
+/**
+ * 对外的名字集中在末尾挂到 `exports` 上。前面三个生成器类是编辑器菜单里“生成类型”调的入口（调用点
+ * 在 weaver-editor/jsb_editor_plugin.cpp）；两个取值表给脚本里写的 codegen 函数比对描述对象用。
+ */
+exports.DescriptorType = DescriptorType;
+exports.CodeGenType = CodeGenType;
+exports.TypeDB = TypeDB;
+exports.TSDCodeGen = TSDCodeGen;
+exports.SceneTSDCodeGen = SceneTSDCodeGen;
+exports.ResourceTSDCodeGen = ResourceTSDCodeGen;

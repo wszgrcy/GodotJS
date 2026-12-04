@@ -520,11 +520,6 @@ class PresetDefine:
                 data = transformer.transform(data)
             return data
 
-class AMDSourceTransformer(PresetTransformer):
-    # def transform(self, data: bytes):
-    def transform(self, data):
-        return b"(function(define){"+data+b"\n})"
-
 class ZeroTerminatedTransformer(PresetTransformer):
     # def transform(self, data: bytes):
     def transform(self, data):
@@ -716,12 +711,6 @@ module_obj = []
 print(f"godot engine: {version_info['major']}.{version_info['minor']}")
 check("regex" in env.module_list, "Currently, the 'regex' module is required for using GodotJS. Please rebuild the engine with it enabled.")
 
-# Build JS files before generating
-if not env["skip_js_runtime"]:
-    pnpm_command = shutil.which("pnpm")
-    print(subprocess.run([pnpm_command, "install"], check=True))
-    print(subprocess.run([pnpm_command, "build"], check=True))
-
 def use_cxx20_for_v8_headers():
     '''V8's headers (both the 15.x bundle and the one Node brings) refuse C++17:
     v8config.h has a hard `#error` for `__cplusplus <= 201703L`. Godot prepends
@@ -762,28 +751,55 @@ if is_defined("JSB_WITH_WEB"):
     env.AddJSPre([ "impl/web/js/jsbb.impl.js" ])
     env.AddJSLibraries([ "impl/web/js/library_godotjs_jsbi.js" ])
 
-check(os.path.exists("scripts/out"), "scripts/out (GodotJS JavaScript runtime) has not been built")
+# 内嵌模块：GodotJS 自己的运行期源码，构建时原样嵌进二进制，运行时按模块名取出来交给 Node 剥类型跑。
+# 条目名用源文件名去掉 `.ts`，就是脚本里写的模块名（模块名跟文件名的对应关系只列在下面两份清单里）。
+jsb_embedded_runtime_modules = [\
+    "scripts/jsb.runtime/src/godot.lib.api.ts",
+    "scripts/jsb.runtime/src/godot.typeloader.ts",
+    "scripts/jsb.runtime/src/godot.annotations.ts",
+    "scripts/jsb.runtime/src/jsb.core.ts",
+    "scripts/jsb.runtime/src/jsb.inject.ts",
+]
 
-generate_code([\
-        # presets for runtime
-        PresetDefine("scripts/out/jsb.runtime.bundle.js", "", zero_terminated, AMDSourceTransformer()),
-    ], [\
-        # presets for editor only
-        PresetDefine("scripts/out/jsb.editor.bundle.js", "", zero_terminated, AMDSourceTransformer()),
+jsb_embedded_editor_modules = [\
+    "scripts/jsb.editor/src/jsb.editor.main.ts",
+    "scripts/jsb.editor/src/jsb.editor.codegen.ts",
+]
 
+# 运行时查内嵌模块靠的是 C++ 里那份名字表（bridge/jsb_node_module_hooks.cpp），这里对一遍，
+# 免得改了模块名只改一边，另一边静默失效。
+with open("bridge/jsb_node_module_hooks.cpp", "r", encoding="utf-8") as hooks_source:
+    jsb_embedded_module_table = hooks_source.read()
+
+rt_preset_defines = []
+ed_preset_defines = []
+for source_path in jsb_embedded_runtime_modules + jsb_embedded_editor_modules:
+    check(os.path.exists(source_path), "the embedded module source %s is missing" % source_path)
+    entry_name = os.path.splitext(os.path.basename(source_path))[0]
+    check('"%s"' % entry_name in jsb_embedded_module_table,
+        "the embedded module '%s' is not registered in bridge/jsb_node_module_hooks.cpp" % entry_name)
+    preset = PresetDefine(source_path, entry_name, zero_terminated)
+    # 不带编辑器的构建里 `require("jsb.editor.codegen")` 也要拿到真实现（以前发的是个空对象），
+    # 所以编辑器那两份源码在没有编辑器时归进运行期内嵌源。
+    if entry_name.startswith("jsb.editor.") and is_defined("TOOLS_ENABLED"):
+        ed_preset_defines.append(preset)
+    else:
+        rt_preset_defines.append(preset)
+
+ed_preset_defines += [\
+        # 编辑器装进项目里的类型声明与工程文件模板
         PresetDefine("scripts/typings/godot.minimal.d.ts", ""),
         PresetDefine("scripts/typings/godot.mix.d.ts", ""),
-
-        PresetDefine("scripts/out/jsb.runtime.bundle.d.ts", ""),
-        PresetDefine("scripts/out/jsb.runtime.bundle.js.map", ""),
-        PresetDefine("scripts/out/jsb.editor.bundle.d.ts", ""),
-        PresetDefine("scripts/out/jsb.editor.bundle.js.map", ""),
+        PresetDefine("scripts/typings/jsb.runtime.d.ts", ""),
+        PresetDefine("scripts/typings/jsb.editor.d.ts", ""),
 
         PresetDefine("scripts/presets/package.json.txt", "package.json"),
         PresetDefine("scripts/presets/tsconfig.json.txt", "tsconfig.json"),
         PresetDefine("scripts/presets/jsconfig.json.txt", "jsconfig.json"),
         PresetDefine("scripts/presets/gdignore.txt", ".gdignore"),
-    ])
+    ]
+
+generate_code(rt_preset_defines, ed_preset_defines)
 
 # common parts
 env_jsb.add_source_files(module_obj, ["register_types.cpp", "jsb_project_preset.gen.cpp"])

@@ -3,6 +3,16 @@
 
 #include "jsb_bridge_pch.h"
 
+namespace jsb
+{
+    /**
+     * 这个名字是不是内嵌模块：源码在构建时嵌进了引擎二进制，项目目录里没有对应的文件（表在
+     * jsb_node_module_hooks.cpp）。内嵌源里的条目名跟模块名一样，所以预设列表里用这个名字就能认出
+     * 这些条目 —— 它们不是文件，导出资源时不该当文件打包。
+     */
+    bool is_embedded_module_name(const String& p_name);
+}
+
 #if JSB_WITH_NODE
 
 namespace jsb
