@@ -1154,16 +1154,18 @@ namespace jsb
 
         jsb_check(isolate->GetCurrentContext().IsEmpty() || context == context_.Get(isolate));
         // find loader with the module id
-        if (IModuleLoader* loader = this->find_module_loader(p_module_id))
+        if (find_module_loader(p_module_id) != nullptr)
         {
             jsb_checkf(!resolved_module, "module loader does not support reloading");
             JavaScriptModule& module = module_cache_.insert(isolate, context, p_module_id, false, false);
 
             //NOTE the loader should throw error if failed
-            if (!loader->load(this, module))
+            v8::Local<v8::Value> exports;
+            if (!load_engine_module(p_module_id, exports))
             {
                 return nullptr;
             }
+            module.exports.Reset(isolate, exports);
 
             module.on_load(isolate, context);
             return &module;
@@ -1424,6 +1426,21 @@ namespace jsb
                 JSB_LOG(Warning, "something wrong\n%s", BridgeHelper::get_exception(try_catch));
             }
         }
+    }
+
+    bool Environment::load_engine_module(const StringName& p_module_id, v8::Local<v8::Value>& r_exports)
+    {
+        check_internal_state();
+
+        IModuleLoader* loader = find_module_loader(p_module_id);
+        if (loader == nullptr)
+        {
+            impl::Helper::throw_error(isolate_, jsb_format("unknown engine module: %s", (String) p_module_id));
+            return false;
+        }
+
+        r_exports = loader->load(this);
+        return !r_exports.IsEmpty();
     }
 
     const JavaScriptModule* Environment::typeloader_module()

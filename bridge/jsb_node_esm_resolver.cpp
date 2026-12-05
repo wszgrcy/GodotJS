@@ -17,11 +17,11 @@ namespace jsb {
             return p_object->Get(context, impl::Helper::new_string_ascii(isolate, p_field)).FromMaybe(v8::Local<v8::Value>());
         }
 
-        /** 钩子装在 globalThis 上的那组入口（见 jsb_node_module_hooks.cpp），取不到返回空 */
-        v8::Local<v8::Object> esm_api(v8::Isolate *isolate, v8::Local<v8::Context> context)
+        /** 钩子装在 globalThis 上的那组入口（按路径逐层取，见 jsb_node_module_hooks.cpp），取不到返回空 */
+        v8::Local<v8::Object> global_api(v8::Isolate *isolate, v8::Local<v8::Context> context, std::initializer_list<const char *> p_path)
         {
             v8::Local<v8::Value> holder = context->Global();
-            for (const char *name : { "jsb", "node", "esm" }) {
+            for (const char *name : p_path) {
                 v8::Local<v8::Value> next;
                 if (!holder->IsObject() ||
                         !holder.As<v8::Object>()->Get(context, impl::Helper::new_string_ascii(isolate, name)).ToLocal(&next) ||
@@ -31,6 +31,11 @@ namespace jsb {
                 holder = next;
             }
             return holder.As<v8::Object>();
+        }
+
+        v8::Local<v8::Object> esm_api(v8::Isolate *isolate, v8::Local<v8::Context> context)
+        {
+            return global_api(isolate, context, { "jsb", "node", "esm" });
         }
 
 
@@ -135,14 +140,14 @@ namespace jsb {
         v8::Isolate *isolate = p_env->get_isolate();
         const v8::Local<v8::Context> context = isolate->GetCurrentContext();
 
-        const v8::Local<v8::Object> api = esm_api(isolate, context);
+        const v8::Local<v8::Object> api = global_api(isolate, context, { "jsb", "node" });
         if (api.IsEmpty()) {
-            impl::Helper::throw_error(isolate, jsb_format("GodotJS: node's ES module loader is not installed in this environment, cannot load '%s'", p_asset_path));
+            impl::Helper::throw_error(isolate, jsb_format("GodotJS: node's module loader is not installed in this environment, cannot load '%s'", p_asset_path));
             return false;
         }
-        const v8::Local<v8::Value> load_module = read_field(isolate, context, api, "loadModule");
+        const v8::Local<v8::Value> load_module = read_field(isolate, context, api, "tryRequire");
         if (!load_module->IsFunction()) {
-            impl::Helper::throw_error(isolate, jsb_format("GodotJS: node's ES module loader has no loadModule entry, cannot load '%s'", p_asset_path));
+            impl::Helper::throw_error(isolate, jsb_format("GodotJS: node's module loader has no tryRequire entry, cannot load '%s'", p_asset_path));
             return false;
         }
 
@@ -165,7 +170,7 @@ namespace jsb {
         const v8::Local<v8::Object> result = box.As<v8::Object>();
         const v8::Local<v8::Value> ok = read_field(isolate, context, result, "ok");
         if (!ok->IsBoolean()) {
-            impl::Helper::throw_error(isolate, jsb_format("GodotJS: node's ES module loader returned an unexpected result for '%s'", p_asset_path));
+            impl::Helper::throw_error(isolate, jsb_format("GodotJS: node's module loader returned an unexpected result for '%s'", p_asset_path));
             p_module.load_failed = true;
             return false;
         }

@@ -199,12 +199,11 @@ namespace jsb
 	}
 
 	// `godot` 模块要晚一点取：钩子是环境刚建好时装的，那时候 GodotJS 的 typeloader 还没就绪，
-	// 当时就去 require("godot") 会直接撞上引擎报错。真正读模块的时候已经在加载脚本了，那时才拿得到。
-	// 这里显式写 globalThis.require：Node 会往 CommonJS 模块里塞一个自己的 require，写裸名会被它盖掉。
+	// 当时就去拿 `godot` 会直接撞上引擎报错。真正读模块的时候已经在加载脚本了，那时才拿得到。
 	let fileAccess = null;
 	function godotFileAccess() {
 		if (fileAccess === null) {
-			fileAccess = globalThis.require("godot").FileAccess;
+			fileAccess = globalThis.__jsbLoadEngineModule("godot").FileAccess;
 		}
 		return fileAccess;
 	}
@@ -694,14 +693,14 @@ namespace jsb
 	function presetNameOf(spec) {
 		return spec.startsWith(PRESET_PROTOCOL) ? spec.slice(PRESET_PROTOCOL.length) : null;
 	}
-	// GodotJS 自己供的模块：Node 的加载器不认识这两个名字，用一层 CommonJS 外壳转给引擎的 require。
-	// 这里显式写 globalThis.require：Node 会往 CommonJS 模块里塞一个自己的 require，写裸名会被它盖掉。
+	// GodotJS 自带的引擎模块（`godot`、`godot-jsb`）：Node 的加载器不认识这两个名字，
+	// 由下面那个 `godotjs:engine/` 地址转给 C++ 的取用入口（见 Environment::load_engine_module）。
 	const ENGINE_MODULE_PREFIX = "godotjs:engine/";
 
 	let fileAccess = null;
 	function godotFileAccess() {
 		if (fileAccess === null) {
-			fileAccess = globalThis.require("godot").FileAccess;
+			fileAccess = globalThis.__jsbLoadEngineModule("godot").FileAccess;
 		}
 		return fileAccess;
 	}
@@ -735,6 +734,19 @@ namespace jsb
 		return urlModule.pathToFileURL(nativePath.normalize(nativePath.join(root, ...parts))).href;
 	}
 
+	/**
+	 * 命中的文件是哪个地址：资源路径走上面那个假根目录，磁盘上的绝对路径直接用它自己的地址。
+	 *
+	 * 引用方自己就在磁盘上时（脚本的调试名就是磁盘路径，从源码目录跑项目时那些文件也真在磁盘上），
+	 * 映射表回回来的就是磁盘路径，那种文件 Node 自己读得到。
+	 */
+	function pathToURL(spec) {
+		if (typeof spec !== "string" || spec.includes("://") || !nativePath.isAbsolute(spec)) {
+			return null;
+		}
+		return urlModule.pathToFileURL(spec).href;
+	}
+
 	function urlToSpec(url) {
 		if (typeof url !== "string" || !url.startsWith("file:")) {
 			return null;
@@ -759,23 +771,25 @@ namespace jsb
 	// node 内置模块的名字表（fs、path…）也只有这里拿得到，同样补给映射表：
 	// 这些模块的导出是普通对象，从 ES 模块里具名引入要走得通。
 	// `builtinModules` 里存的名字不带 `node:` 前缀，比对之前先把前缀去掉。
-	moduleMap.isNodeBuiltin = (specifier) => nodeModule.builtinModules.includes(
-			specifier.startsWith("node:") ? specifier.slice("node:".length) : specifier);
+	function isNodeBuiltinName(specifier) {
+		return nodeModule.builtinModules.includes(
+				specifier.startsWith("node:") ? specifier.slice("node:".length) : specifier);
+	}
+	moduleMap.isNodeBuiltin = isNodeBuiltinName;
 
 	// ---- 从 ES 模块里 import CommonJS / JSON ----
 	//
 	// 这两种目标都生成一个一次性的转发模块，原因是 Node 认具名导出靠的是静态分析：
 	// CommonJS 那份源码它要从磁盘读，JSON 它又当不出具名导出，而我们的文件在 pck / 虚拟路径里，
-	// Node 读不到（报出来就是“does not provide an export named ...”）。这里先把目标用引擎的
-	// require 执行一遍，再把它的属性逐个写成 export（ESM 的导出名可以是字符串，属性名不是合法
-	// 标识符也能导出去）。目标本身仍旧由引擎的 require 执行，跟引擎自己加载它们时是同一份。
+	// Node 读不到（报出来就是“does not provide an export named ...”）。这里先把目标执行一遍，
+	// 再把它的属性逐个写成 export（ESM 的导出名可以是字符串，属性名不是合法标识符也能导出去）。
+	// 目标本身仍旧由 Node 的 require 执行，跟别处 require 它时是同一份。
 	const BRIDGE_SUFFIX = "?jsb-bridge";
 
 	function bridgeSource(spec) {
-		// 这里显式写 globalThis.require：Node 会往 CommonJS 模块里塞一个自己的 require，写裸名会被它盖掉
-		const loaded = globalThis.jsb.node.esm.loadCommonJS(spec);
+		const loaded = globalThis.jsb.node.require(spec);
 		const lines = [
-			`const __jsb_target = globalThis.jsb.node.esm.loadCommonJS(${JSON.stringify(spec)});`,
+			`const __jsb_target = globalThis.jsb.node.require(${JSON.stringify(spec)});`,
 			"export default __jsb_target;",
 		];
 		const names = loaded === null || typeof loaded !== "object" ? [] : Object.keys(loaded);
@@ -792,25 +806,47 @@ namespace jsb
 		return lines.join("\n");
 	}
 
-	/** 真正执行加载：资源路径交给引擎的 require，ES 模块由它转给下面那个入口，CommonJS 直接走它自己的那套 */
-	function requireSpec(spec) {
-		return globalThis.require(spec);
+	// 要执行一个模块的地方全从 `jsb.node.require` 走，它背后就是 Node 的 require：
+	// 模块外壳、require.cache、循环依赖、类型剥离都由 Node 负责。
+	//
+	// createRequire 要 Node 的内置模块都就位了才建得出来，钩子安装那一步还没到那个时机，
+	// 所以留到真要加载时再建。基准地址用一份不存在的项目文件：递进来的说明符一律是绝对资源路径
+	// （res:// / user:// / preset://）或者内置模块名，基准只是给 Node 一个引用方地址。
+	let nodeRequire = null;
+	function nodeRequireOf() {
+		if (nodeRequire === null) {
+			nodeRequire = nodeModule.createRequire(specToUrl("res://__node_esm_entry__.js"));
+		}
+		return nodeRequire;
 	}
 
-	// 引擎读一个 ES 模块入口时走这里（C++ 那侧见 bridge/jsb_node_esm_resolver.cpp）。
-	// Node 的 require(ES 模块) 是同步的，能一次把整条依赖链读+链接+求值完，跟 Godot 读脚本的节奏一致。
-	// 带顶层 await 的模块 Node 不让 require，在 Godot 这边也只能报错：读脚本没有异步入口，
-	// 而异步的 import() 是引擎自己的动态导入回调在负责（见 jsb_node_esm_resolver.cpp），绕不回 Node。
-	// createRequire 要 Node 的内置模块都就位了才建得出来，钩子安装那一步还没到那个时机，
-	// 所以留到真要加载时再建。
-	let nodeRequire = null;
+	function requireSpec(spec) {
+		return nodeRequireOf()(spec);
+	}
+
+	/**
+	 * require 给 C++ 用的入口：把异常装在箱子里带回去，C++ 那侧才能原样挂回 isolate。
+	 * 带顶层 await 的模块由 Node 自己说“require 不了”，报出来的就是它那句。
+	 */
+	function tryRequire(spec) {
+		const box = {};
+		try {
+			box.ok = true;
+			box.value = requireSpec(spec);
+		} catch (error) {
+			box.ok = false;
+			box.error = String((error && error.message) || error);
+			box.error_value = error;
+		}
+		return box;
+	}
 
 	const node = globalThis.jsb.node;
 
+	node.require = requireSpec;
+	node.tryRequire = tryRequire;
+
 	node.esm = node.esm || {
-		loadCommonJS(spec) {
-			return globalThis.require(spec);
-		},
 		/**
 		 * 动态 `import(...)` 的入口，C++ 的动态导入回调调它。
 		 *
@@ -827,21 +863,6 @@ namespace jsb
 				}
 				box.ok = true;
 				box.value = requireSpec(entry === null ? specifier : entry.specifier);
-			} catch (error) {
-				box.ok = false;
-				box.error = String((error && error.message) || error);
-				box.error_value = error;
-			}
-			return box;
-		},
-		loadModule(spec) {
-			const box = {};
-			try {
-				if (nodeRequire === null) {
-					nodeRequire = nodeModule.createRequire(specToUrl("res://__node_esm_entry__.js"));
-				}
-				box.ok = true;
-				box.value = nodeRequire(spec);
 			} catch (error) {
 				box.ok = false;
 				box.error = String((error && error.message) || error);
@@ -882,7 +903,10 @@ namespace jsb
 			if (entry === null) {
 				throw new Error(`Cannot find module '${specifier}' from '${parentSpec}'`);
 			}
-			const targetURL = specToUrl(entry.specifier);
+			const targetURL = specToUrl(entry.specifier) ?? pathToURL(entry.specifier);
+			if (targetURL === null) {
+				throw new Error(`GodotJS: cannot turn '${entry.specifier}' into a module address`);
+			}
 			// 引用方是 ES 模块、目标不是（CommonJS 或 JSON）：走上面那个转发模块
 			if (moduleMap.isESModule(moduleMap.format(parentSpec)) && !moduleMap.isESModule(entry.format)) {
 				return { url: `${targetURL}${BRIDGE_SUFFIX}`, format: "module", shortCircuit: true };
@@ -904,7 +928,13 @@ namespace jsb
 			}
 			if (url.startsWith(ENGINE_MODULE_PREFIX)) {
 				const name = url.slice(ENGINE_MODULE_PREFIX.length);
-				return { format: "commonjs", source: `module.exports = globalThis.require(${JSON.stringify(name)});`, shortCircuit: true };
+				// node 的内置模块用 Node 自己的入口取（这份构建里 require 认不出内置模块名，
+				// process.getBuiltinModule 是唯一稳的入口）；其余是 GodotJS 自带的引擎模块，
+				// 导出对象由 C++ 现场造。
+				const source = isNodeBuiltinName(name)
+						? `module.exports = process.getBuiltinModule(${JSON.stringify(name)});`
+						: `module.exports = globalThis.__jsbLoadEngineModule(${JSON.stringify(name)});`;
+				return { format: "commonjs", source, shortCircuit: true };
 			}
 			const spec = urlToSpec(url);
 			if (spec === null) {
@@ -1000,6 +1030,31 @@ namespace jsb
         }
 
         /**
+         * 取引擎自带模块（`godot`、`godot-jsb`）的导出对象。Node 的加载钩子的 load 一侧调它，
+         * 所以这类模块在 Node 的 require 里也只有一条入口。
+         */
+        void load_engine_module(const v8::FunctionCallbackInfo<v8::Value>& info)
+        {
+            v8::Isolate* isolate = info.GetIsolate();
+            const v8::Local<v8::Context> context = isolate->GetCurrentContext();
+            Environment* env = Environment::wrap(context);
+            if (env == nullptr || info.Length() < 1 || !info[0]->IsString())
+            {
+                jsb_throw(isolate, "a module name is expected");
+                return;
+            }
+            const v8::HandleScope handle_scope(isolate);
+            const String name = impl::Helper::to_string(isolate, info[0]);
+            v8::Local<v8::Value> exports;
+            if (!env->load_engine_module(name, exports))
+            {
+                // 失败时异常已经挂在 isolate 上，交给 Node 的 require 原样抛给调用方
+                return;
+            }
+            info.GetReturnValue().Set(exports);
+        }
+
+        /**
          * 脚本问某个引擎模块能不能具名引入（导出表的属性名列得出）。
          * `godot`、`godot-jsb` 返 false：它们的导出对象是运行时现造的，ES 模块链接阶段列不全名字。
          */
@@ -1046,6 +1101,12 @@ namespace jsb
         const v8::Local<v8::Function> is_engine_module = JSB_NEW_FUNCTION(context, is_engine_module_name, {});
         context->Global()
                 ->Set(context, impl::Helper::new_string_ascii(isolate, "__jsbIsEngineModule"), is_engine_module)
+                .Check();
+
+        // 引擎自带模块的取用入口（`godot` / `godot-jsb`），加载钩子的 load 一侧用
+        const v8::Local<v8::Function> load_engine_module_func = JSB_NEW_FUNCTION(context, load_engine_module, {});
+        context->Global()
+                ->Set(context, impl::Helper::new_string_ascii(isolate, "__jsbLoadEngineModule"), load_engine_module_func)
                 .Check();
 
         const v8::Local<v8::Function> has_named_exports = JSB_NEW_FUNCTION(context, module_has_named_exports, {});

@@ -181,23 +181,10 @@ namespace jsb
         return {};
     }
 
-    bool GodotModuleLoader::load(Environment* p_env, JavaScriptModule& p_module)
+    v8::Local<v8::Value> GodotModuleLoader::load(Environment* p_env)
     {
-        v8::Isolate* isolate = p_env->get_isolate();
-        v8::Isolate::Scope isolate_scope(isolate);
-        v8::HandleScope handle_scope(isolate);
-        v8::Local<v8::Context> context = p_env->get_context();
-        v8::Context::Scope context_scope(context);
-
-        const v8::Local<v8::Object> loader = _get_loader_proxy(p_env);
-        if (loader.IsEmpty())
-        {
-            return false;
-        }
-
         // it's a proxy object which will load godot type on-demand until it's actually accessed in a script
-        p_module.exports.Reset(isolate, loader);
-        return true;
+        return _get_loader_proxy(p_env);
     }
 
 }

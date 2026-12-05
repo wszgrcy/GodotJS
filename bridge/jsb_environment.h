@@ -556,6 +556,14 @@ namespace jsb
             return nullptr;
         }
 
+        /**
+         * 引擎自带模块（`godot`、`godot-jsb` 这些不靠文件的模块）的导出对象。
+         *
+         * Node 的加载钩子在 load 一侧调它，这是这类模块进到 Node 的 require 里的唯一入口
+         * （见 bridge/jsb_node_module_hooks.cpp 里的 `godotjs:engine/`）。
+         */
+        bool load_engine_module(const StringName& p_module_id, v8::Local<v8::Value>& r_exports);
+
         /// 名为 p_module_id 的引擎模块在，且它的导出名列得出来（能给 ES 模块的具名 import 用）。
         bool module_has_named_exports(const StringName& p_module_id) const
         {

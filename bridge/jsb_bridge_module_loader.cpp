@@ -551,13 +551,18 @@ namespace jsb
         }
     }
 
-    bool BridgeModuleLoader::load(Environment* p_env, JavaScriptModule& p_module)
+    v8::Local<v8::Value> BridgeModuleLoader::load(Environment* p_env)
     {
         v8::Isolate* isolate = p_env->get_isolate();
         v8::Isolate::Scope isolate_scope(isolate);
         v8::HandleScope handle_scope(isolate);
         v8::Local<v8::Context> context = isolate->GetCurrentContext();
         v8::Context::Scope context_scope(context);
+
+        if (!exports_.IsEmpty())
+        {
+            return exports_.Get(isolate);
+        }
 
         v8::Local<v8::Object> jsb_obj = v8::Object::New(isolate);
 
@@ -627,7 +632,7 @@ namespace jsb
             EditorUtilityFuncs::expose(isolate, context, jsb_obj);
         }
 
-        p_module.exports.Reset(isolate, jsb_obj);
-        return true;
+        exports_.Reset(isolate, jsb_obj);
+        return jsb_obj;
     }
 }
