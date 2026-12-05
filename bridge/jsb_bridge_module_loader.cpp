@@ -500,7 +500,11 @@ namespace jsb
     {
         v8::Isolate* isolate = p_env->get_isolate();
         v8::Isolate::Scope isolate_scope(isolate);
-        v8::HandleScope handle_scope(isolate);
+        // 这里不能自己开 HandleScope：调用方（Environment::load_engine_module 那条路）已经开了一个，
+        // 自己开了就会在返回的那一刻把导出对象连同它所在的作用域一起收掉。
+        // Node 那边这样写只是让句柄多活到调用方的作用域结束；浏览器的桥里这就是硬错误：
+        // 那边的 Local 就是 JS 栈上的格子，作用域一退格子就被收，下次读到它就叫
+        // RangeError: invalid stack position，真的原因反倒看不见了。
         v8::Local<v8::Context> context = isolate->GetCurrentContext();
         v8::Context::Scope context_scope(context);
 

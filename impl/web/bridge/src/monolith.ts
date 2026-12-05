@@ -238,7 +238,7 @@ class jsbb_Stack<T> {
 
     SetValue(pos: StackPosition, value: T): void {
         if (pos < 0 || pos >= this.values.length) {
-            throw new RangeError("invalid stack position");
+            throw new RangeError(this.describe_out_of_scope(pos));
         }
         this.values[pos] = value;
     }
@@ -246,9 +246,19 @@ class jsbb_Stack<T> {
     // get frame value
     GetValue(pos: StackPosition): T {
         if (pos < 0 || pos >= this.values.length) {
-            throw new RangeError("invalid stack position");
+            throw new RangeError(this.describe_out_of_scope(pos));
         }
         return this.values[pos];
+    }
+
+    /**
+     * 越界的原因几乎总是同一个：拿着已经退出的作用域里的位置来读写。
+     * 只说 "invalid stack position" 让人看不见真正的原因（谁把作用域提前退了，
+     * 或者谁把别的调用留下的格子当自己的用），所以把现场数字一起报出来。
+     */
+    private describe_out_of_scope(pos: StackPosition): string {
+        return `invalid stack position ${pos}: the stack holds ${this.values.length} slot(s) with ${this._depth} scope(s) open, ` +
+            `so this position belongs to a scope that has already been closed`;
     }
 
     // return stack offset
