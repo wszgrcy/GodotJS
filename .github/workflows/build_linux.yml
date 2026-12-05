@@ -272,9 +272,10 @@ jobs:
           cache-name: linux-${{ env.RUNNER_TAG }}-asan-${{inputs.version}}-node
         continue-on-error: true
 
-      # The [jsb] test cases need the test project compiled: the helpers check
-      # that .godot/GodotJS/test_01.js exists, and that file is produced by
-      # pnpm build from test_01.ts. Without these steps the tests run but fail.
+      # tests/project has to be installed and its typings generated before the [jsb]
+      # cases run: `pnpm build` does the type generation and the type check. The C++ cases
+      # read the test project exactly as it is committed - `.ts` sources run as they are,
+      # so there is no compiled script output to build first.
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
         with:

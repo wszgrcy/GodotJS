@@ -123,8 +123,10 @@ namespace jsb::tests
         {
         	CHECK(FileAccess::exists("./package.json"));
         	CHECK(FileAccess::exists("./tsconfig.json"));
-            CHECK(FileAccess::exists("./test_01.ts"));
-            CHECK(FileAccess::exists("./.godot/GodotJS/test_01.js"));
+            // There is no compiled output to wait for: `.ts` sources are read as they are and
+            // Node strips the type annotations. The script-class fixture below is what the
+            // cases that load a script class need.
+            CHECK(FileAccess::exists("./libs/lib-probe.ts"));
         }
     };
 

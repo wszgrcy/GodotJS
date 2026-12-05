@@ -450,20 +450,27 @@ console.assert(!gd.is_instance_valid(node));
         CHECK(err == OK);
     }
 
-    TEST_CASE("[jsb] Scripts: test_01")
+    // Loads a `.ts` script class the way a script resource does: through the module loader,
+    // with the default export being the class that instantiates an engine object.
+    TEST_CASE("[jsb] Scripts: lib-probe")
     {
         GodotJSScriptLanguageIniter initer;
 
         Error err;
         GodotJSScriptLanguage::get_singleton()->eval_source(R"--(
 let gd = require("godot");
-let mod = require(".godot/GodotJS/test_01");
+// A script class is bound to the engine through its script resource: that is the path the
+// engine itself takes before it puts such a script on a node.
+let script = gd.ResourceLoader.load("res://libs/lib-probe.ts");
+console.assert(script.get_instance_base_type() === "Node");
+let mod = require("libs/lib-probe");
 console.assert(typeof mod === "object");
-console.assert(mod.call_me() == 123);
+console.assert(mod.default.name === "LibProbe");
 console.assert(typeof mod.default === "function");
-let inst = new mod.default();
+let inst = script.new();
 console.assert(gd.is_instance_valid(inst));
 console.assert(inst instanceof gd.Node);
+console.assert(inst.thrice(2) === 6);
 inst.free();
 console.assert(!gd.is_instance_valid(inst));
 )--", err);
