@@ -291,18 +291,12 @@ namespace jsb
         if (p_params.type == Type::Shadow) flags_ |= EF_Shadow;
 
 #if JSB_WITH_NODE
-        // 主环境的 isolate 交给 node 建：它要按 node 的方式算堆大小、配 allocator、登记到 platform。
-        // Shadow 是 GodotJS 自己建 isolate（编辑器里给脚本做类型推导用），
-        // 但同样要登记到 node 的 platform 上，不然 V8 编译这个 isolate 时找不到后台任务队列。
-        if (p_params.type == Type::Default)
-        {
-            node_ = impl::Node::create_main_isolate(isolate_);
-            jsb_checkf(node_, "cannot start the Node environment");
-        }
-        else
-        {
-            node_ = impl::Node::attach(isolate_, create_params, false);
-        }
+        // isolate 交给 node 建：它要按 node 的方式算堆大小、配 allocator、登记到 platform。
+        // 主环境与 Shadow 都建完整的 node 环境，差别只在这一行：Shadow 跑在编辑器的后台线程上，
+        // 要用自己的 libuv 循环。
+        node_ = impl::Node::create_isolate(isolate_, p_params.type == Type::Shadow);
+        // 先算好结果再交给 jsb_checkf：那个宏在发布构建里会被整个去掉，写在条件里的调用也不会被求值。
+        jsb_checkf(node_ != nullptr, "cannot start the Node environment");
 #else
         isolate_ = v8::Isolate::New(create_params);
 #endif
@@ -346,14 +340,12 @@ namespace jsb
                 context_.Reset(isolate_, context);
 
 #if JSB_WITH_NODE
-                // 让 node 把 process、console、定时器这些全局装上。这里顺便把未处理拒绝的回调换回来：
+                // 让 node 把 process、console、定时器这些全局装上；node 的模块钩子也要在这之后才装得上。
                 // node 默认会把未处理的 Promise 拒绝当致命错误，那会让整个进程退出；
-                // 游戏里这种时候只能报错，不能把玩家的游戏关掉。
-                if (p_params.type == Type::Default)
-                {
-                    jsb_checkf(impl::Node::start_main(node_, isolate_, context), "cannot load the Node environment");
-                    isolate_->SetPromiseRejectCallback(PromiseRejectCallback_);
-                }
+                // 游戏里这种时候只能报错，不能把玩家的游戏关掉，所以自举一跑完就把回调换回自己那份。
+                const bool node_started = impl::Node::start(node_, isolate_, context);
+                jsb_checkf(node_started, "cannot load the Node environment");
+                isolate_->SetPromiseRejectCallback(PromiseRejectCallback_);
 #endif
 
                 // init module cache, and register the global 'require' function
@@ -439,8 +431,9 @@ namespace jsb
 
 #if JSB_WITH_NODE
                 // res:// / user:// 交给 Node 的加载器：必须在脚本开始加载之前装好，
-                // 后面第一次 require/import 到这些路径时才认得它们。Shadow 环境没有 node 环境，返回 false。
-                node_module_hooks_ready_ = install_node_module_hooks(this);
+                // 后面第一次 require/import 到这些路径时才认得它们。
+                const bool hooks_installed = install_node_module_hooks(this);
+                jsb_checkf(hooks_installed, "cannot install the Node module loader hooks");
 #endif
             }
 
@@ -516,26 +509,21 @@ namespace jsb
         // 最后才轮到不带前缀的内置模块名（fs / os）：项目里同名文件/包先命中。
         this->add_module_resolver<NodeModuleResolver>();
 
-        if (node_module_hooks_ready_)
-        {
-            // 脚本（不是 ES 模块）里写的 `import(...)`：node 给脚本准备的回调认不了 GodotJS 的脚本，自己登记一份
-            install_node_esm_dynamic_import(this);
-        }
+        // 脚本（不是 ES 模块）里写的 `import(...)`：node 给脚本准备的回调认不了 GodotJS 的脚本，自己登记一份
+        install_node_esm_dynamic_import(this);
 #endif
 
         // 运行期内嵌模块：`godot.annotations` 与 `jsb.inject` 给 Godot 的类型装上注入（后者会顺带
         // 把 `godot.lib.api`、`godot.typeloader` 拉起来）；`jsb.core` 里的函数给 C++ 侧读（脚本注解与
         // `$wait`，见 Environment::get_internal_script_function）。这些源码嵌在引擎二进制里（见 SCsub），
-        // 要靠 Node 剥类型才能跑；Shadow 环境（编辑器后台读脚本类名用的那份）没有 Node 环境，只能跳过。
+        // 要靠 Node 剥类型才能跑。Shadow 环境也要跑脚本（编辑器后台读脚本的类名、属性、信号），
+        // 所以这三份跟主环境一样载入。
         static constexpr const char* const kRuntimeEntryModules[] = { "jsb.core", "godot.annotations", "jsb.inject" };
-        if (node_module_hooks_ready_)
+        for (const char* const module_id : kRuntimeEntryModules)
         {
-            for (const char* const module_id : kRuntimeEntryModules)
-            {
-                jsb_ensuref(load(module_id) == OK,
-                    "the embedded module '%s' was not found, run 'scons' again to refresh all *.gen.cpp sources",
-                    module_id);
-            }
+            jsb_ensuref(load(module_id) == OK,
+                "the embedded module '%s' was not found, run 'scons' again to refresh all *.gen.cpp sources",
+                module_id);
         }
     }
 
@@ -556,7 +544,7 @@ namespace jsb
             v8::HandleScope handle_scope(isolate_);
             v8::Local<v8::Context> context = context_.Get(isolate_);
             v8::Context::Scope context_scope(context);
-            impl::Node::stop_main(node_, isolate_);
+            impl::Node::stop(node_, isolate_);
         }
 #endif
         // destroy context
@@ -671,6 +659,25 @@ namespace jsb
                 impl::Helper::to_string_without_side_effect(isolate, item.reason.Get(isolate)));
         }
         pending_rejections_.clear();
+    }
+
+    void Environment::advance_one_frame()
+    {
+        // 排着的东西自己又用到这个环境时（比如微任务里再去读一份脚本），里层那一次不再推一遍，
+        // 外层的这一轮会把它们一起带过去。
+        if (frame_advancing_)
+        {
+            return;
+        }
+
+        struct Scope
+        {
+            bool& flag;
+            ~Scope() { flag = false; }
+        } scope { frame_advancing_ };
+
+        frame_advancing_ = true;
+        update();
     }
 
     void Environment::update()
@@ -1440,8 +1447,8 @@ namespace jsb
         const JavaScriptModule* typeloader = typeloader_module();
         if (typeloader == nullptr)
         {
-            // 没装加载钩子的环境会走到这里（Shadow 环境是编辑器后台读脚本类名用的，没有 Node 环境，
-            // 读不了要靠剥类型的源码）。那种环境只要脚本自己的导出，类型加载回调本来也用不上。
+            // 内嵌运行期没跑起来（没编进 Node 的构建，或者载入失败）才会走到这里。
+            // 那种环境只要脚本自己的导出，类型加载回调本来也用不上。
             JSB_LOG(Verbose, "godot.typeloader is not loaded, skip the post-bind callback of %s", p_class_name);
             return;
         }

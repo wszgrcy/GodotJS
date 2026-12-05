@@ -43,7 +43,7 @@ namespace jsb
     //
     // 只能装一次，而且要等全局 require 和 Node 的自举都就绪之后再装：Environment 构造函数末尾调。
     // 调用时当前线程要已经进入着这个环境的 isolate 与 context。
-    // 返回 false 表示这个环境没有 Node 环境（Shadow 环境只是给编辑器后台读脚本类名用的），没装。
+    // 返回 false 表示钩子没装上去（原因已经报错出去），这份环境的模块解析只能回退到引擎自己那一份。
     bool install_node_module_hooks(Environment* p_env);
 
     /**

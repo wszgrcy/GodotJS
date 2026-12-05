@@ -1,0 +1,10 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://tests/shadow/test-shadow.ts" id="1_shadow"]
+[ext_resource type="Script" path="res://tests/shadow/scan.gd" id="2_scan"]
+
+[node name="Shadow" type="Node"]
+script = ExtResource("1_shadow")
+
+[node name="Scanner" type="Node" parent="."]
+script = ExtResource("2_scan")

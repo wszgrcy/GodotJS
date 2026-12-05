@@ -146,7 +146,7 @@ namespace jsb
         const JavaScriptModule* typeloader = p_env->typeloader_module();
         if (typeloader == nullptr)
         {
-            // 内嵌运行期没跑起来的环境会走到这里（Shadow 环境没有 Node 环境，读不了要靠剥类型的源码）。
+            // 内嵌运行期没跑起来（没编进 Node，或者那几份内嵌模块载入失败）才会走到这里。
             // 没有这份代理就一个类都给不出去，报错交回调用方，不能当成已经拿到代理。
             impl::Helper::throw_error(p_env->get_isolate(), "godot.typeloader is not loaded, no godot class can be resolved");
             return {};

@@ -287,8 +287,8 @@ namespace jsb
 
         // console：node 自带完整的 console（对象展开、格式化占位符、DevTools 上报、
         // console.time 这些全都自带），拿得到就直接用它的，GodotJS 不再自己实现一份。
-        // 包一层只是把 warn/error 同时送到 Godot 的警告/错误通道。没有 node 环境可用时
-        // （Shadow）仍旧装下面这份最小实现。
+        // 包一层只是把 warn/error 同时送到 Godot 的警告/错误通道。没编进 Node 的构建里
+        // 拿不到 node 那份，仍旧装下面这份最小实现。
         v8::Local<v8::Value> inherited_console;
         if (self->Get(context, impl::Helper::new_string_ascii(isolate, "console")).ToLocal(&inherited_console) &&
             inherited_console->IsObject())

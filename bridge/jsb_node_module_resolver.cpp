@@ -72,8 +72,8 @@ namespace jsb
         const v8::Local<v8::Function> node_require = impl::Node::get_require(p_env->node_state(), isolate);
         if (node_require.IsEmpty())
         {
-            // 只有主环境有 node 环境：Worker 里要用内置模块，得走 node:worker_threads 自己起环境
-            jsb_throw(isolate, "Node built-in modules are only available in the main environment");
+            // node 自举没跑完（环境建到一半就错了），内置模块一个都给不出去
+            jsb_throw(isolate, "node's require is not available in this environment");
             return false;
         }
 

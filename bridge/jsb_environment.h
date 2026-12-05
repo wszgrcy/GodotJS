@@ -126,8 +126,7 @@ namespace jsb
         v8::Global<v8::Context> context_;
 
 #if JSB_WITH_NODE
-        // Node 这边给这个环境记的账。主环境有完整的 node 环境；Shadow 没有，
-        // 但它的 isolate 也得登记在 Node 的 platform 上，所以也一样有这份。
+        // Node 那边给这个环境记的账（isolate 数据、它用的 libuv 循环、node 的 require）。
         impl::NodeState* node_ = nullptr;
 #endif
 
@@ -170,12 +169,6 @@ namespace jsb
         HashMap<StringName, class IModuleLoader*> module_loaders_;
         Vector<IModuleResolver*> module_resolvers_;
 
-#if JSB_WITH_NODE
-        // Node 的模块钩子是否装上了（Shadow 环境没有 node 环境，装不上）。
-        // ES 模块解析器只在钩子装好的环境里生效。
-        bool node_module_hooks_ready_ = false;
-#endif
-
 #if JSB_WITH_ESSENTIALS
         JSTimerTags<uint64_t> timer_tags_;
         internal::TTimerManager<JavaScriptTimerAction> timer_manager_;
@@ -195,6 +188,9 @@ namespace jsb
 
         // EnvironmentFlags
         uint32_t flags_ = EF_None;
+
+        // advance_one_frame() 重入开关，见那个方法的注释
+        bool frame_advancing_ = false;
 
         internal::SourceMapCache source_map_cache_;
 
@@ -228,7 +224,8 @@ namespace jsb
         {
             Default,
 
-            // [reserved] for future use
+            // 编辑器在后台线程上读脚本的类名、属性、信号时用的环境（见 GodotJSScriptLanguage）。
+            // 跟主环境一样建 isolate、node 环境与模块钩子，只是 libuv 循环自己一个。
             Shadow,
         };
 
@@ -301,7 +298,7 @@ namespace jsb
         jsb_force_inline EnvironmentID id() const { return (EnvironmentID) this; }
 
 #if JSB_WITH_NODE
-        // Node 那边的账（没有 Node 环境时只需要用它拿 require）
+        // Node 那边的账（拿 node 的 require 用）
         jsb_force_inline impl::NodeState* node_state() const { return node_; }
 #endif
 
@@ -426,7 +423,6 @@ namespace jsb
         ModuleReloadResult::Type mark_as_reloading(const StringName& p_name);
 
         // 开调试口，用的就是 node 自带的调试器（前端是 DevTools）；端口 0 表示不开。
-        // 没 node 环境（比如 Shadow）就没有调试口可开。
         void start_debugger(uint16_t p_port);
 
         // whether it's called from the same thread as the environment spawned
@@ -531,6 +527,12 @@ namespace jsb
         /// 推进 JS 定时器时钟并派发到期回调。时钟走的是墙上时钟（OS::get_ticks_usec），
         /// 调用方只决定「什么时候推进一次」，不再负责算这一帧过了多久。
         void update();
+
+        /// 替这个环境走一帧：把排着的东西全清一遍（node 的 libuv 循环与线程池任务、微任务、
+        /// 到期的定时器，以及报一报还没人接的 Promise 拒结）。
+        /// 主环境每帧由 ScriptLanguage 叫一次；Shadow 跑在编辑器后台线程上，没有帧循环，
+        /// 由调用方每用完一次叫一次（见 jsb::JSEnvironment）。
+        void advance_one_frame();
 
         /// 记下一条「reject 时还没人接」的 Promise，等 `update()` 时再判要不要报。
         void note_promise_rejection(v8::Local<v8::Promise> p_promise, v8::Local<v8::Value> p_reason);

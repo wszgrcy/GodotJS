@@ -24,6 +24,7 @@ export default class Start extends gd.Node {
                 "res://tests/papaparse/Papaparse.tscn",
                 "res://tests/os-executor/OSExecutor.tscn",
                 "res://tests/node-loader/NodeLoader.tscn",
+                "res://tests/shadow/Shadow.tscn",
                 "res://tests/worker/Worker.tscn",
             ];
 

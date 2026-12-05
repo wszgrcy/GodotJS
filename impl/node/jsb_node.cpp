@@ -17,12 +17,11 @@ namespace jsb
     {
         struct NodeState
         {
-            // node 建的三样东西：只有主环境全都有
             node::Environment* env = nullptr;
             node::IsolateData* isolate_data = nullptr;
             node::ArrayBufferAllocator* allocator = nullptr;
 
-            // 这个 isolate 的 libuv 循环：主环境用进程共用的，Worker 用自带的
+            // 这个 isolate 的 libuv 循环：主环境用进程共用的，跑在别的线程上的环境自带一个
             uv_loop_t* loop = nullptr;
             bool loop_owned = false;
 
@@ -33,6 +32,9 @@ namespace jsb
         {
             bool g_initialized = false;
             std::unique_ptr<node::MultiIsolatePlatform> g_platform;
+
+            // 进程共用的 libuv 循环（就是 uv_default_loop），只有主线程用得上
+            uv_loop_t* shared_loop() { return uv_default_loop(); }
 
             // Node 默认把“没接住的异常”直接当成结杛：写一段报错然后把进程结束掉。游艺不该被
             // 一个回调里抛出的小错误带走，所以这里挂一个只写日志的处理：错误还是进引擎日志，
@@ -167,22 +169,41 @@ namespace jsb
             return g_platform.get();
         }
 
-        uv_loop_t* Node::main_loop()
-        {
-            return uv_default_loop();
-        }
-
-        NodeState* Node::create_main_isolate(v8::Isolate*& r_isolate)
+        NodeState* Node::create_isolate(v8::Isolate*& r_isolate, bool dedicated_loop)
         {
             NodeState* state = new NodeState();
-            state->loop = main_loop();
             state->allocator = node::CreateArrayBufferAllocator();
+
+            if (dedicated_loop)
+            {
+                // 这个环境跑在别的线程上，不能跟主线程共用一个 libuv 循环
+                state->loop = memnew(uv_loop_t);
+                const int err = uv_loop_init(state->loop);
+                if (err != 0)
+                {
+                    JSB_LOG(Error, "node: cannot initialize the libuv loop: %s", uv_strerror(err));
+                    memdelete(state->loop);
+                    node::FreeArrayBufferAllocator(state->allocator);
+                    delete state;
+                    return nullptr;
+                }
+                state->loop_owned = true;
+            }
+            else
+            {
+                state->loop = shared_loop();
+            }
 
             r_isolate = node::NewIsolate(state->allocator, state->loop, platform());
 
             if (!r_isolate)
             {
                 JSB_LOG(Error, "node: cannot create the isolate");
+                if (state->loop_owned)
+                {
+                    uv_loop_close(state->loop);
+                    memdelete(state->loop);
+                }
                 node::FreeArrayBufferAllocator(state->allocator);
                 delete state;
                 return nullptr;
@@ -196,7 +217,7 @@ namespace jsb
             return node::NewContext(isolate);
         }
 
-        bool Node::start_main(NodeState* state, v8::Isolate* isolate, v8::Local<v8::Context> context)
+        bool Node::start(NodeState* state, v8::Isolate* isolate, v8::Local<v8::Context> context)
         {
             jsb_check(!state->env);
 
@@ -211,7 +232,7 @@ namespace jsb
             const CharString exe = executable_path().utf8();
             const std::string argv0(exe.get_data() ? exe.get_data() : "godot");
 
-            // 这里的开关都是给“引擎里跑 Node”这件事定规矩的：
+            // 这里的开关都是给“引擎里跑 Node”这件事定规矩的（每份环境都按同一套规矩跑）：
             // - kNoRegisterESMLoader: import 由 GodotJS 自己的解析器负责（res:// 只有引擎读得到），
             //   两边都挂钩子会互相覆盖。
             // - kNoGlobalSearchPaths: 不去 $HOME/.node_modules 和 NODE_PATH 里找模块，
@@ -261,7 +282,7 @@ namespace jsb
             return true;
         }
 
-        void Node::stop_main(NodeState* state, v8::Isolate* isolate)
+        void Node::stop(NodeState* state, v8::Isolate* isolate)
         {
             if (!state)
             {
@@ -288,37 +309,21 @@ namespace jsb
             }
         }
 
-        NodeState* Node::attach(v8::Isolate*& r_isolate, const v8::Isolate::CreateParams& p_params, bool dedicated_loop)
-        {
-            NodeState* state = new NodeState();
-
-            if (dedicated_loop)
-            {
-                // Worker 在自己的线程上，不能跟主线程共用一个 libuv 循环
-                state->loop = memnew(uv_loop_t);
-                uv_loop_init(state->loop);
-                state->loop_owned = true;
-            }
-            else
-            {
-                state->loop = main_loop();
-            }
-
-            // 顺序不能改：登记要落在 Allocate 与 Initialize 之间，不然 V8 初始化这个 isolate 时
-            // 还找不到 platform，后面用到时就是“这个 isolate 没登记”的断言。
-            r_isolate = v8::Isolate::Allocate();
-            platform()->RegisterIsolate(r_isolate, state->loop);
-            v8::Isolate::Initialize(r_isolate, p_params);
-            return state;
-        }
-
         void Node::dispose_isolate(NodeState* state, v8::Isolate* isolate)
         {
+            if (!state)
+            {
+                return;
+            }
+
             state->require.Reset();
 
             // 登记过的 isolate 只能这么放：先解除登记再释放，否则下一个 isolate 拿到同一个地址时
             // 会撞上上一个留下的记录。它内部已经包含了 isolate 自身的释放，不要再 Dispose()。
-            platform()->DisposeIsolate(isolate);
+            if (isolate)
+            {
+                platform()->DisposeIsolate(isolate);
+            }
 
             if (state->allocator)
             {
@@ -328,8 +333,14 @@ namespace jsb
 
             if (state->loop_owned)
             {
-                for (int index = 0; index < 32 && uv_run(state->loop, UV_RUN_NOWAIT) != 0; index++) {}
-                uv_loop_close(state->loop);
+                // 句柄的关闭要再转几圈循环才落定（libuv 的 close 是在循环里做的），上限只是防止转不干净时挂死。
+                for (int index = 0; index < 64 && uv_run(state->loop, UV_RUN_NOWAIT) != 0; index++) {}
+
+                const int err = uv_loop_close(state->loop);
+                if (err != 0)
+                {
+                    JSB_LOG(Warning, "node: the libuv loop still has handles pending: %s", uv_strerror(err));
+                }
                 memdelete(state->loop);
                 state->loop = nullptr;
             }

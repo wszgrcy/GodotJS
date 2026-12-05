@@ -42,6 +42,9 @@ namespace jsb
     {
         if (is_shadow_ && target_)
         {
+            // 后台线程没有帧循环，这里每用完一次就替这份环境推一帧，把排着的微任务、
+            // node 的 libuv 任务与定时器清掉（不然脚本里 import() 之后的那半段永远等不到人兑现）。
+            target_->advance_one_frame();
             GodotJSScriptLanguage::get_singleton()->destroy_shadow_environment(target_);
         }
     }

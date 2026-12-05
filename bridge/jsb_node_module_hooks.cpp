@@ -85,7 +85,6 @@ namespace jsb
 #if JSB_WITH_NODE
 
 #include "jsb_environment.h"
-#include "../impl/node/jsb_node.h"
 #include "../internal/jsb_settings.h"
 
 namespace jsb
@@ -96,8 +95,8 @@ namespace jsb
         // 都问它，三方才不会把同一个说明符算成不同文件。
         //
         // 为什么要单独一段：资源在 pck / 虚拟路径里，Node 的 `fs` 看不见，「这个说明符是哪个文件」
-        // 只能由这里回答。而 Shadow 环境（编辑器后台读脚本类名用的那份）没有 node 环境，
-        // 这段不能碰 node 的东西，才两边都能用。
+        // 只能由这里回答。而引擎的 require 在加载钩子之前就在使用这份映射（两份环境都是），
+        // 所以这一段不能碰 node 的东西，要在钩子装好之前就能跑。
         constexpr char kModuleMapSource[] = R"JS(
 (() => {
 	const PROTOCOLS = ["res", "user", "preset"];
@@ -145,7 +144,7 @@ namespace jsb
 	 * 去掉路径里的 `.` 与 `..`，以及重复的斜杠。
 	 *
 	 * 资源路径里的分隔符固定是 "/"（跟 res:// 的写法一致），跟操作系统无关，
-	 * 所以这里自己算，不用 node 的 path（Shadow 环境里没有 node）。
+	 * 所以这里自己算，不用 node 的 path（这一段要在加载钩子装好之前就能跑）。
 	 */
 	function normalizePath(path) {
 		const protocolEnd = path.indexOf("://");
@@ -608,7 +607,7 @@ namespace jsb
 		if (engineNamedExportsQuery !== null && engineNamedExportsQuery(specifier) === true) {
 			return true;
 		}
-		// node 内置模块的名字表只有加载钩子那侧拿得到（这段脚本要能在没有 node 的 Shadow 环境里跑），
+		// node 内置模块的名字表只有加载钩子那侧拿得到（这段脚本比钩子先装），
 		// 钩子没装时 `isNodeBuiltin` 还是 null，那时候也不会有 ES 模块来问
 		return moduleApi.isNodeBuiltin !== null && moduleApi.isNodeBuiltin(specifier) === true;
 	}
@@ -802,8 +801,8 @@ namespace jsb
 	// Node 的 require(ES 模块) 是同步的，能一次把整条依赖链读+链接+求值完，跟 Godot 读脚本的节奏一致。
 	// 带顶层 await 的模块 Node 不让 require，在 Godot 这边也只能报错：读脚本没有异步入口，
 	// 而异步的 import() 是引擎自己的动态导入回调在负责（见 jsb_node_esm_resolver.cpp），绕不回 Node。
-	// createRequire 在钩子安装时不能马上调：Shadow 环境（worker 用的那份 node 环境）里拿不到
-	// 建 require 要的内部模块，一装就报错，所以留到真要加载时再建。
+	// createRequire 要 Node 的内置模块都就位了才建得出来，钩子安装那一步还没到那个时机，
+	// 所以留到真要加载时再建。
 	let nodeRequire = null;
 
 	const node = globalThis.jsb.node;
@@ -1082,14 +1081,6 @@ namespace jsb
         if (!run_script(p_env, kModuleMapSource, sizeof(kModuleMapSource) - 1, "jsb.node.module.map.js", &error))
         {
             JSB_LOG(Error, "node: cannot install the module resolver: %s", error.utf8().get_data());
-            return false;
-        }
-
-        // 没有 node 环境就到此为止：Shadow 环境（编辑器后台读脚本类名用的那份）只登记在 Node 的
-        // platform 上，并没有 node 环境，硬跑加载钩子那段会连 process 都拿不到。
-        // 说明符的映射上面那段已经装好了，Shadow 环境照样能找模块。
-        if (impl::Node::get_require(p_env->node_state(), isolate).IsEmpty())
-        {
             return false;
         }
 
