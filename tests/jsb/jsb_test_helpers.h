@@ -93,17 +93,53 @@ namespace jsb::tests
         operator v8::Isolate*() const { return isolate_; }
     };
 
+    /**
+     * Where the test project sits. CI starts the engine binary from the engine root, while the
+     * copy under `tests/bin` is started from the module directory, so both layouts are tried.
+     */
+    inline String locate_test_project()
+    {
+        const String from_engine_root = String("modules/") + JSB_MODULE_NAME_STRING + "/tests/project";
+        const String from_module_dir = "tests/project";
+
+        const String candidates[] = { from_engine_root, from_module_dir };
+        for (const String& candidate : candidates)
+        {
+            if (FileAccess::exists(candidate.path_join("project.godot")))
+            {
+                return candidate;
+            }
+        }
+
+        MESSAGE("no project.godot found under: ", from_engine_root, " or ", from_module_dir);
+        return from_engine_root;
+    }
+
     struct GodotJSScriptLanguageIniter
     {
     public:
-        GodotJSScriptLanguageIniter() : GodotJSScriptLanguageIniter("modules/" JSB_MODULE_NAME_STRING "/tests/project")
+        GodotJSScriptLanguageIniter()
         {
+            // the working directory has to be restored before the project is looked up:
+            // an earlier case may have left it inside the test project
+            CurrentWorkingDirectory::reset();
+            open(locate_test_project());
         }
 
         GodotJSScriptLanguageIniter(const String p_base_path)
         {
             CurrentWorkingDirectory::reset();
+            open(p_base_path);
+        }
 
+        ~GodotJSScriptLanguageIniter()
+        {
+            GodotJSScriptLanguage::get_singleton()->finish();
+        }
+
+    private:
+        void open(const String& p_base_path)
+        {
             CHECK(ProjectSettings::get_singleton()->setup(p_base_path, String(), true) == OK);
             CHECK(OS::get_singleton()->set_cwd(p_base_path) == OK);
             CHECK(FileAccess::exists("project.godot"));
@@ -111,11 +147,6 @@ namespace jsb::tests
 
             check_required_files();
             GodotJSScriptLanguage::get_singleton()->init();
-        }
-
-        ~GodotJSScriptLanguageIniter()
-        {
-            GodotJSScriptLanguage::get_singleton()->finish();
         }
 
     private:
