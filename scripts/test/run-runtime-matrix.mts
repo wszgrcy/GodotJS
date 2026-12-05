@@ -442,8 +442,11 @@ function startStaticServer(rootPath: string): Promise<StaticServer> {
 
         if (filePath.endsWith(".html")) {
             res.setHeader("Content-Type", "text/html");
-        } else if (filePath.endsWith(".js")) {
-            res.setHeader("Content-Type", "application/javascript");
+        } else if (filePath.endsWith(".js") || filePath.endsWith(".mjs") || filePath.endsWith(".cjs")) {
+            // 浏览器的模块脚本看 MIME 类型认 JavaScript，`.mjs` / `.cjs` 漏了就会被当成普通文件拒收
+            res.setHeader("Content-Type", "text/javascript");
+        } else if (filePath.endsWith(".json")) {
+            res.setHeader("Content-Type", "application/json");
         } else if (filePath.endsWith(".wasm")) {
             res.setHeader("Content-Type", "application/wasm");
         } else if (filePath.endsWith(".pck")) {
@@ -670,6 +673,8 @@ async function runWebProject(label: string, hostNodeBinaryPath: string, template
 
     const browser = spawn(browserExe, [
         "--headless=new",
+        // 容器里跑测试通常就是 root，Chrome 在 root 下不带这个参数直接拒启（crbug.com/638180）
+        "--no-sandbox",
         "--enable-webgl",
         "--ignore-gpu-blocklist",
         "--use-angle=swiftshader",
@@ -1010,10 +1015,13 @@ function buildWebRuntime(runtimeName: string) {
     const args = [
         "platform=web",
         "target=template_debug",
+        // dlink 必须开：浏览器那侧的桥靠 wasm 函数表拿 C++ 函数地址（Godot 只在 dlink 这档开
+        // -sLINKABLE/EXPORT_ALL），不开的话 jsbi_init 递过去的是普通地址，取函数会直接报错。
         "dlink_enabled=yes",
-        "debug_symbols=yes",
+        // 调试符号关掉（与 CI 的 build_web.yml 一致）：开着符号编出的主 wasm V8 验证不过，
+        // 产物也从 10MB 跑到 500MB。
+        "debug_symbols=no",
         "threads=yes",
-        "optimize=debug",
         `extra_suffix=${webBuildSuffix}`,
         ...hostVulkanArgs,
     ];
