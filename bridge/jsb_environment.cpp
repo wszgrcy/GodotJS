@@ -1184,6 +1184,15 @@ namespace jsb
         {
             location = resolve_module_source(this, p_name, String());
         }
+#elif JSB_WITH_WEB
+        // 浏览器构建里没有 Node 那套说明符解析：预载清单里的模块名就是资源路径（导出器写的就是
+        // res:// 路径），这里直接照原样认。不认就进不了下面那段“这是不是一份工程脚本”的判断，
+        // 脚本类永远解不出来，挂上去的就是个空壳脚本。
+        if (p_name.begins_with("res://") || p_name.begins_with("user://"))
+        {
+            location.path = p_name;
+            location.format = p_name.ends_with(".cjs") ? "commonjs" : "module";
+        }
 #endif
 
         const StringName module_id = location.found() ? StringName(location.path) : requested_id;

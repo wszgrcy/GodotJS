@@ -6,6 +6,7 @@
 
 #if JSB_WITH_WEB
 #include "../bridge/jsb_web_module_hooks.h"
+#include "core/config/project_settings.h"
 #endif
 
 class GodotJSScript;
@@ -110,6 +111,8 @@ private:
     jsb::WebModuleBootState web_boot_state_ = jsb::WebModuleBootState::kNotStarted;
     // 项目原本的入口场景，模块到齐了就把引擎切回这份
     String web_boot_main_scene_;
+    // 引擎启动那一步要建的自动加载，取齐之前先寄存在这儿（建早了脚本一定是空的）
+    Vector<ProjectSettings::AutoloadInfo> web_pending_autoloads_;
 #endif
     Mutex shadow_mutex_;
     std::vector<ShadowEnvironment> shadow_environments_;

@@ -133,6 +133,22 @@ void GodotJSScriptLanguage::init()
         web_boot_main_scene_ = ResourceUID::ensure_path(main_scene);
         ProjectSettings::get_singleton()->set("application/run/main_scene", String(jsb::kWebBootScenePath));
         web_boot_state_ = jsb::WebModuleBootState::kLoading;
+
+        // 引擎接着就要建自动加载（Main::start 里就在这一步后面），可现在浏览器还没把模块取回来，
+        // 自动加载脚本必然加载不了，而加载不了的自动加载引擎不会重试。先把清单摘下来寄存，
+        // 取齐了再挂回去（见 resume_after_web_boot）。
+        const HashMap<StringName, ProjectSettings::AutoloadInfo>& autoloads = ProjectSettings::get_singleton()->get_autoload_list();
+        Vector<StringName> autoload_names;
+        for (const KeyValue<StringName, ProjectSettings::AutoloadInfo>& E : autoloads)
+        {
+            web_pending_autoloads_.push_back(E.value);
+            autoload_names.push_back(E.key);
+        }
+        // 边遍历边删会让上面的迭代器失效，名字先收齐再摘
+        for (const StringName& name : autoload_names)
+        {
+            ProjectSettings::get_singleton()->remove_autoload(name);
+        }
     }
 #endif
 }
@@ -225,6 +241,13 @@ void GodotJSScriptLanguage::resume_after_web_boot()
         web_boot_main_scene_ = String();
         return;
     }
+
+    // 把寄存的自动加载清单挂回去，下面照着引擎的建法挨个建出来
+    for (const ProjectSettings::AutoloadInfo& info : web_pending_autoloads_)
+    {
+        ProjectSettings::get_singleton()->add_autoload(info);
+    }
+    web_pending_autoloads_.clear();
 
     const HashMap<StringName, ProjectSettings::AutoloadInfo>& autoloads = ProjectSettings::get_singleton()->get_autoload_list();
     for (const KeyValue<StringName, ProjectSettings::AutoloadInfo>& E : autoloads)
