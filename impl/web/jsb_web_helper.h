@@ -28,6 +28,18 @@ namespace jsb::impl
             data->weak.callback = (void*) callback;
         }
 
+        // 原型读写在 V8 与浏览器实现里方法名一致，但共用代码（bridge/）只走 Helper，
+        // 这样同一个调用点在两种构建里是同一个入口。
+        static v8::Maybe<bool> SetPrototype(const v8::Local<v8::Object>& p_object, const v8::Local<v8::Context>& p_context, const v8::Local<v8::Value>& p_prototype)
+        {
+            return p_object->SetPrototype(p_context, p_prototype);
+        }
+
+        static v8::Local<v8::Value> GetPrototype(const v8::Local<v8::Object>& p_object)
+        {
+            return p_object->GetPrototype();
+        }
+
         static PackedByteArray to_packed_byte_array(v8::Isolate* isolate, const v8::Local<v8::ArrayBuffer>& array_buffer)
         {
             const int size = jsbi_GetByteLength(isolate->rt(), array_buffer->stack_pos_);
