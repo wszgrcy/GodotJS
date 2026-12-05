@@ -1,0 +1,29 @@
+{
+  "_说明": "运行期分档清单。浏览器里没有 Node 的模块系统，也没有进程和线程，有些套件讲的就是这些东西，在浏览器里跑不起来。这份文件是唯一的登记处：tests/start.ts 照着它决定这一档跑哪些场景，导出器照着它决定哪些脚本不进浏览器的预载清单。两边读同一份，清单写漏了测试会直接判失败。",
+  "suites": [
+    { "scene": "res://tests/resource/Resource.tscn", "runtimes": ["node", "web"] },
+    { "scene": "res://tests/singleton/Singleton.tscn", "runtimes": ["node", "web"] },
+    { "scene": "res://tests/naming/Naming.tscn", "runtimes": ["node", "web"] },
+    { "scene": "res://tests/extend/Extend.tscn", "runtimes": ["node", "web"] },
+    { "scene": "res://tests/intl/Intl.tscn", "runtimes": ["node", "web"] },
+    { "scene": "res://tests/script-class/ScriptClass.tscn", "runtimes": ["node"], "reason": "用例要验静态 import / 动态 import / require 三条路拿到同一个模块；浏览器里根本没有 require（它只报“请改用 import”），第三条路在浏览器里不存在" },
+    { "scene": "res://tests/timer/TimerClock.tscn", "runtimes": ["node", "web"] },
+    { "scene": "res://tests/os-executor/OSExecutor.tscn", "runtimes": ["node"], "reason": "用例是 OS.execute(\"node\", [\"-v\"])：浏览器里拉不起任何进程，这条 API 在 web 构建里只能报错" },
+    { "scene": "res://tests/papaparse/Papaparse.tscn", "runtimes": ["node"], "reason": "用例要 import npm 包 papaparse：浏览器读不到 .pck 里的 node_modules，导出器遇到 node_modules 里的文件就明确跳过（见 weaver-editor/jsb_export_plugin.cpp 的 web_emit_script_module）" },
+    { "scene": "res://tests/node-loader/NodeLoader.tscn", "runtimes": ["node"], "reason": "整套测的都是 Node 的 require 与模块解析：module.paths、NODE_PATH、目录 index、require.main、CommonJS 与 ESM 的互操作，还有等不到的顶层 await；浏览器把这些交给了原生 import，语义对不齐的部分本来就该由浏览器明确报错" },
+    { "scene": "res://tests/worker/Worker.tscn", "runtimes": ["node"], "reason": "用例用 node:worker_threads 起线程跑代码：浏览器没有 Node 的内建模块，也没有那套线程模型" },
+    { "scene": "res://tests/shadow/Shadow.tscn", "runtimes": ["node"], "reason": "用例读的是 Shadow 环境里的线程身份（node:worker_threads 的 threadId/isMainAtEntry）：浏览器构建没有 Shadow 环境，那份身份是问不出来的" },
+    { "scene": "res://tests/reject/Reject.tscn", "runtimes": ["node"], "reason": "整套都是「require 用错了要报得清楚」那批断言，报的内容按 Node 的 CommonJS 加载器写；浏览器里的 require 只会报「请改用 import」，两边的报错文本对不上" }
+  ],
+  "nodeOnlyPaths": [
+    { "path": "res://pkg-fixtures/", "reason": "这批素材测的是 npm 包的 package.json 导出口与 CommonJS 互操作（文件里写的就是 require），浏览器没有那套解析，也没有 require" },
+    { "path": "res://tests/script-class/", "reason": "用例里直接调 require，浏览器里这个函数只报错提示改用 import" },
+    { "path": "res://tests/os-executor/", "reason": "浏览器里没有可执行的进程" },
+    { "path": "res://tests/papaparse/", "reason": "要 import npm 包，npm 包不进浏览器包" },
+    { "path": "res://tests/node-loader/", "reason": "Node 的 require 与模块解析语义" },
+    { "path": "res://tests/worker/", "reason": "node:worker_threads" },
+    { "path": "res://tests/shadow/", "reason": "Shadow 环境的线程身份" },
+    { "path": "res://tests/reject/", "reason": "require 报错文本按 Node 的加载器写" },
+    { "path": "res://tests/esm/", "reason": "这批素材是给 Node 的模块解析准备的：无后缀说明符、裸名、故意抛错的模块、永远等不到的顶层 await。预载会照着清单挨个 import，把它们列进去就会把启动卡住或报出一堆故意的错" }
+  ]
+}

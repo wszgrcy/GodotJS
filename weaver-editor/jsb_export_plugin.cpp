@@ -368,13 +368,20 @@ void GodotJSExportPlugin::_export_file(const String& p_path, const String& p_typ
 
     // 脚本文件（`.ts` 连同 `.js` / `.cjs` / `.mjs`）本来就是资源，引擎会按原路径打进包。
     // 这里只负责把它们引到、但不在导出列表里的东西一并带上（`res://node_modules` 下的包就是这样）。
-    if (ResourceLoader::get_resource_type(p_path) == jsb_typename(GodotJSScript))
+    const String resource_type = ResourceLoader::get_resource_type(p_path);
+    if (resource_type == jsb_typename(GodotJSScript))
     {
         if (web_export_)
         {
             web_emit_script_module(p_path);
         }
         export_script_dependencies(p_path, false);
+    }
+    else if (web_export_ && p_path.get_extension().to_lower() == "json")
+    {
+        // `import cfg from "res://config/test.json"` 这种写法：数据在 .pck 里，浏览器却只能从包里的
+        // 真文件取，所以 JSON 也发一份成只导出默认值的模块（见 web_emit_script_module 的 json 分支）。
+        web_emit_script_module(p_path);
     }
 }
 
@@ -494,6 +501,8 @@ void GodotJSExportPlugin::web_export_begin(const String& p_package_path, bool p_
     }
     add_file(jsb::kWebBootScenePath, boot_bytes, false);
 
+    web_load_run_profile();
+
     if (!web_emit_preset_modules())
     {
         JSB_EXPORTER_LOG(Warning, "web export: some engine runtime modules were not written, the page will report what is missing");
@@ -580,31 +589,125 @@ bool GodotJSExportPlugin::web_emit_script_module(const String& p_path)
         web_manifest_.push_back(WebManifestEntry{ p_path, String("res/") + out_tail, false });
     }
 
-    // import map：把浏览器算出来的地址换成真实文件。工程里常见的写法有三种——没后缀（"./child"）、
-    // 写 `.js`、直接写 `.ts`。写 `.js` 的那种正好命中真实文件，不用登记。
+    // import map：把浏览器算出来的地址换成真实文件。工工程里常见的写法有四种：同目录里不写后缀（`"./child"`）、
+    // 写 `.js`、直接写 `.ts`，以及 `import "res://..."` / `import "tests/foo.js"` 这种引擎风格的写法。
+    //
+    // 键的写法要注意：浏览器是把说明符先算成绝对地址再去查表的，而 import map 只有长得像地址的键
+    // （带 `./`、`/` 或协议头）才按地址对，剩下的一律当裸名逐字比。所以同一份文件要登记好几把钥匙：
+    // `./godotjs/res/...` 那种对得上同目录里的相对写法，不带前缀的那种对得上 `res://...` 与
+    // 工程根相对的那种写法。只写一种的话，另一种就会去取一个不存在的地址。
     const String source_tail = p_path.trim_prefix("res://");
-    web_import_map_[String(kWebProjectDir) + "/" + source_tail.get_basename()] = out_rel;
-    if (source_tail != out_tail)
+    const String no_ext_tail = out_tail.get_basename(); // `child.js` → `child`，`data.json.js` → `data.json`
+    const Vector<String> tails = { source_tail, out_tail, no_ext_tail };
+
+    for (const String& tail : tails)
     {
-        web_import_map_[String(kWebProjectDir) + "/" + source_tail] = out_rel;
+        web_import_map_[String("./") + kWebProjectDir + "/" + tail] = out_rel;
+        web_import_map_[tail] = out_rel;
+        web_import_map_[String("res://") + tail] = out_rel;
     }
     return true;
+}
+
+void GodotJSExportPlugin::web_load_run_profile()
+{
+    // 运行期分档清单（可选）：说明工程里哪些脚本只在 Node 运行期成立。
+    // 没有这份文件就照老样子：导出的脚本全都预载。
+    static const char* const kRunProfilePath = "res://run-profile.json";
+    if (!FileAccess::exists(kRunProfilePath))
+    {
+        return;
+    }
+
+    const Ref<JSON> json = memnew(JSON);
+    if (json->parse(FileAccess::get_file_as_string(kRunProfilePath)) != OK)
+    {
+        JSB_EXPORTER_LOG(Error, "web export: %s is not valid JSON (%s at line %d), preloading every script module",
+                kRunProfilePath, json->get_error_message(), json->get_error_line());
+        return;
+    }
+
+    const Variant parsed = json->get_data();
+    if (parsed.get_type() != Variant::DICTIONARY)
+    {
+        JSB_EXPORTER_LOG(Error, "web export: %s must hold one object at the top level, preloading every script module", kRunProfilePath);
+        return;
+    }
+
+    const Dictionary profile = parsed;
+    if (!profile.has("nodeOnlyPaths"))
+    {
+        return;
+    }
+
+    const Array entries = profile["nodeOnlyPaths"];
+    for (int i = 0; i < entries.size(); ++i)
+    {
+        const Variant& entry = entries[i];
+        if (entry.get_type() != Variant::DICTIONARY)
+        {
+            JSB_EXPORTER_LOG(Error, "web export: nodeOnlyPaths[%d] in %s is not an object", i, kRunProfilePath);
+            continue;
+        }
+        const Dictionary item = entry;
+        WebSkippedPath skipped;
+        skipped.path = item.get("path", "");
+        skipped.reason = item.get("reason", "");
+        if (skipped.path.is_empty())
+        {
+            JSB_EXPORTER_LOG(Error, "web export: nodeOnlyPaths[%d] in %s has an empty 'path'", i, kRunProfilePath);
+            continue;
+        }
+        web_skip_preload_.push_back(skipped);
+        JSB_EXPORTER_LOG(Info, "web export: '%s' is Node only (%s)", skipped.path,
+                skipped.reason.is_empty() ? "no reason given" : skipped.reason);
+    }
+}
+
+bool GodotJSExportPlugin::web_skip_preload_matches(const String& p_spec) const
+{
+    for (const WebSkippedPath& skipped : web_skip_preload_)
+    {
+        if (p_spec.begins_with(skipped.path))
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 void GodotJSExportPlugin::web_export_end()
 {
     // 清单：引擎照着它让浏览器取模块。地址相对清单自己，整包搬到哪儿都不用改。
-    String manifest = String("{\n\t\"modules\": [\n");
+    Vector<String> entries;
+    int skipped = 0;
     for (int i = 0; i < web_manifest_.size(); ++i)
     {
         const WebManifestEntry& entry = web_manifest_[i];
-        manifest += vformat("\t\t{ \"spec\": %s, \"url\": %s, \"preset\": %s }%s\n",
+        // 只在 Node 跑的那批不进清单：预载就是照着清单一份一份 import，那些文件一执行就报错。
+        // 文件本身已经发出去了，有人真去 import 它的时候浏览器还能取到。
+        if (!entry.preset && web_skip_preload_matches(entry.spec))
+        {
+            ++skipped;
+            continue;
+        }
+        entries.push_back(vformat("\t\t{ \"spec\": %s, \"url\": %s, \"preset\": %s }",
                 web_json_string(entry.spec),
                 web_json_string(entry.url),
-                entry.preset ? "true" : "false",
-                (i + 1 < web_manifest_.size()) ? "," : "");
+                entry.preset ? "true" : "false"));
+    }
+    if (skipped > 0)
+    {
+        JSB_EXPORTER_LOG(Info, "web export: %d script module(s) are written out but kept out of the preload list (Node only)", skipped);
+    }
+
+    String manifest = "{\n\t\"modules\": [\n";
+    for (int i = 0; i < entries.size(); ++i)
+    {
+        manifest += entries[i] + (i + 1 < entries.size() ? "," : "") + "\n";
     }
     manifest += "\t]\n}\n";
+
     if (!web_write_file(jsb::kWebModuleManifestPath, manifest))
     {
         JSB_EXPORTER_LOG(Error, "web export: cannot write the module manifest");

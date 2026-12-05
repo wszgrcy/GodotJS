@@ -59,7 +59,19 @@ private:
     HashMap<String, String> web_import_map_;         // {浏览器算出来的地址（相对页面）, 真实地址}
     HashSet<String> web_emitted_;                    // 已经写过的源文件
 
+    // 只在 Node 运行期成立的模块路径（来自工程的 run-profile.json）。这些文件照发，但不写进预载清单：
+    // 它们要么用 node: 内建、要么本来就设计成在浏览器里取不到，预载它们只会让启动报错。
+    struct WebSkippedPath
+    {
+        String path;
+        String reason;
+    };
+    Vector<WebSkippedPath> web_skip_preload_;
+
+    bool web_skip_preload_matches(const String& p_spec) const;
+
     void web_export_begin(const String& p_package_path, bool p_debug);
+    void web_load_run_profile();
     void web_export_end();
     bool web_emit_script_module(const String& p_path);
     bool web_emit_preset_modules();
