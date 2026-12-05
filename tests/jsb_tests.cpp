@@ -9,7 +9,7 @@
 #include "jsb/test_jsb_any_runtime.h"
 #include "jsb/test_jsb_sarray.h"
 #include "jsb/test_jsb_script_class_name.h"
-#include "jsb/test_jsb_v8_runtime.h"
+#include "jsb/test_jsb_node_runtime.h"
 
 // 本文件除了静态注册对象外没有别的对外符号，链接器从静态库里挑目标文件时不会带上它。
 // register_types.cpp 里调一下这个空函数，把它拽进可执行文件。
