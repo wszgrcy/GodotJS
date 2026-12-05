@@ -8,10 +8,60 @@ const __filename: string = fileURLToPath(import.meta.url);
 const __dirname: string = dirname(__filename);
 
 const moduleRoot: string = resolve(__dirname, "../..");
-const godotRoot: string = resolve(moduleRoot, "../..");
 const projectPath: string = join(moduleRoot, "tests/project");
 const testsBinDir: string = join(moduleRoot, "tests/bin");
-const godotBinDir: string = join(godotRoot, "bin");
+
+/** 这个目录看着像引擎源码树吗（现场编引擎要在它底下跑 scons） */
+function looksLikeGodotRoot(candidate: string) {
+    return existsSync(join(candidate, "SConstruct"));
+}
+
+/**
+ * 引擎源码树在哪。
+ *
+ * 仓库通常被符号链接到 `<引擎根>/modules/GodotJS`，但 Node 读自身路径时会先把符号链接换成真实路径，
+ * 所以「从本模块往上退两级」这条老规则在符号链接的布局下会算到别处去。按这三条依次试：
+ * 1. `GODOT_ROOT` 显式指定的目录；
+ * 2. `GODOT` 那份引擎二进制通常就编在引擎树里（`<引擎根>/bin/`），从它往上退两级；
+ * 3. 老规则：本模块的上一级的上一级（仓库直接 clone 成 `modules/GodotJS` 时成立）。
+ */
+function resolveGodotRoot(): string {
+    const candidates: string[] = [];
+
+    if (process.env.GODOT_ROOT) {
+        candidates.push(resolve(process.env.GODOT_ROOT));
+    }
+
+    if (process.env.GODOT) {
+        candidates.push(resolve(process.env.GODOT, "..", ".."));
+    }
+
+    candidates.push(resolve(moduleRoot, "..", ".."));
+
+    for (const candidate of candidates) {
+        if (looksLikeGodotRoot(candidate)) {
+            return candidate;
+        }
+    }
+
+    throw new Error(
+        `cannot find the godot source tree (no SConstruct under any of: ${candidates.join(", ")}). ` +
+        "Set GODOT_ROOT to the engine checkout, or point GODOTJS_WEB_TEMPLATE at a built web template.",
+    );
+}
+
+// 只有现场编引擎时才需要引擎树，用现成产物跑的时候别在启动路上就把人拦下。
+let godotRootCache: string | null = null;
+function godotRoot(): string {
+    if (godotRootCache === null) {
+        godotRootCache = resolveGodotRoot();
+    }
+    return godotRootCache;
+}
+
+function godotBinDir(): string {
+    return join(godotRoot(), "bin");
+}
 const testSentinel: string = "GODOTJS_TEST_PROJECT_COMPLETED";
 const testFailureSentinelPrefix: string = "GODOTJS_TEST_PROJECT_FAILED:";
 const hostFailurePatterns: RegExp[] = [
@@ -169,11 +219,13 @@ function runCommand(label: string, command: string, args: string[], options: Run
 }
 
 function listBinFiles() {
-    if (!existsSync(godotBinDir)) {
+    const binDir = godotBinDir();
+
+    if (!existsSync(binDir)) {
         return [];
     }
 
-    return readdirSync(godotBinDir).map((name) => join(godotBinDir, name));
+    return readdirSync(binDir).map((name) => join(binDir, name));
 }
 
 function findNewestFile(predicate: (filePath: string) => boolean) {
@@ -869,6 +921,17 @@ function isRuntimeSelected(runtimeName: string) {
 }
 
 function buildHostRuntime(runtimeName: string) {
+    // GODOT 指了现成的引擎就用它，不再现场编（CI 的产物、手头编好的引擎都是这么进来的）。
+    if (process.env.GODOT) {
+        const prebuilt = resolve(process.env.GODOT);
+
+        if (!existsSync(prebuilt)) {
+            throw new Error(`GODOT points at a missing binary: ${prebuilt}`);
+        }
+
+        return prebuilt;
+    }
+
     if (skipBuilds) {
         const prefix = `godot-host-${runtimeName}`;
         const files = existsSync(testsBinDir) ? readdirSync(testsBinDir) : [];
@@ -892,7 +955,7 @@ function buildHostRuntime(runtimeName: string) {
     ];
 
     try {
-        runCommand(`build host ${runtimeName}`, "scons", args, {cwd: godotRoot});
+        runCommand(`build host ${runtimeName}`, "scons", args, { cwd: godotRoot() });
     } catch (e) {
         if (e
             && typeof e === 'object'
@@ -920,7 +983,19 @@ function buildHostRuntime(runtimeName: string) {
 function buildWebRuntime(runtimeName: string) {
     const targetName = `godot-web-${runtimeName}-template_debug.zip`;
     const webBuildSuffix = "web-browser";
-    const expectedTemplatePath = join(godotBinDir, expectedWebTemplateNameForRuntime(runtimeName));
+
+    // 已经编好的 web 模板：浏览器测试只要一份模板包，模板从哪来不重要。
+    if (process.env.GODOTJS_WEB_TEMPLATE) {
+        const prebuilt = resolve(process.env.GODOTJS_WEB_TEMPLATE);
+
+        if (!existsSync(prebuilt)) {
+            throw new Error(`GODOTJS_WEB_TEMPLATE points at a missing file: ${prebuilt}`);
+        }
+
+        return prebuilt;
+    }
+
+    const expectedTemplatePath = join(godotBinDir(), expectedWebTemplateNameForRuntime(runtimeName));
 
     if (skipBuilds) {
         const targetPath = join(testsBinDir, targetName);
@@ -943,7 +1018,7 @@ function buildWebRuntime(runtimeName: string) {
         ...hostVulkanArgs,
     ];
 
-    runCommand(`build web ${runtimeName}`, "scons", args, { cwd: godotRoot });
+    runCommand(`build web ${runtimeName}`, "scons", args, { cwd: godotRoot() });
 
     if (!existsSync(expectedTemplatePath)) {
         throw new Error(`build web ${runtimeName}: expected web template not found: ${expectedTemplatePath}`);
