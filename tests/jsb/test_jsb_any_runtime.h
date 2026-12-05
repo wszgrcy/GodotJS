@@ -3,6 +3,7 @@
 
 #include "jsb_test_helpers.h"
 #include "../../bridge/jsb_essentials.h"
+#include "../../impl/node/jsb_node.h"
 #include "../../bridge/jsb_object_db.h"
 #include "../../bridge/jsb_type_convert.h"
 #include "../../compat/jsb_engine_compat.h"
@@ -147,25 +148,33 @@ namespace jsb::tests
         CHECK(!object_db.has_object(object_id));
     }
 
-    TEST_CASE("[jsb] raw isolate essential tests")
+    // This case runs on its own isolate instead of the shared one, so that the v8 basics
+    // (Map/Symbol/Global across HandleScopes) and the class builder are checked without any
+    // Godot class exposed.
+    //
+    // The isolate comes from impl::Node::create_isolate - the same call Environment uses -
+    // and not from v8::Isolate::New: while Node owns the process-wide v8 platform, an isolate
+    // that was not registered on that platform cannot even be initialized (v8 asks the platform
+    // for the isolate's task runner while it brings the isolate up, and Node asserts that the
+    // isolate is known). Only the Node bootstrap is left out, which keeps this isolate minimal
+    // and also keeps console.assert the throwing version installed by Essentials.
+    TEST_CASE("[jsb] single isolate essential tests")
     {
         impl::GlobalInitialize::init();
-        ArrayBufferAllocator allocator;
-        v8::Isolate::CreateParams create_params;
-        create_params.array_buffer_allocator = &allocator;
 
-        v8::Isolate* isolate = v8::Isolate::New(create_params);
+        v8::Isolate* isolate = nullptr;
+        impl::NodeState* node_state = impl::Node::create_isolate(isolate, false);
+        REQUIRE(node_state != nullptr);
+
         v8::Global<v8::Context> context_v;
         {
             // V8 15 refuses to work with an isolate that is not entered: without
-            // this scope v8::Context::New crashes. V8 12 accepted it, which is why
-            // the scopes below are commented out (entering the same isolate twice
-            // in a row is not allowed, so there is exactly one here).
+            // this scope creating the context crashes. Entering the same isolate twice
+            // in a row is not allowed, so there is exactly one here.
             v8::Isolate::Scope isolate_scope(isolate);
             {
-                // v8::Isolate::Scope isolate_scope(isolate);
                 v8::HandleScope scope_0(isolate);
-                v8::Local<v8::Context> context = v8::Context::New(isolate);
+                v8::Local<v8::Context> context = impl::Node::create_context(node_state, isolate);
 
                 context_v.Reset(isolate, context);
                 const v8::Context::Scope context_scope(context);
@@ -173,7 +182,6 @@ namespace jsb::tests
 
             // test Map::New()
             {
-                // v8::Isolate::Scope isolate_scope(isolate);
                 v8::HandleScope scope_1(isolate);
                 v8::Local<v8::Context> context = context_v.Get(isolate);
                 const v8::Context::Scope context_scope(context);
@@ -184,7 +192,6 @@ namespace jsb::tests
 
             // test Symbol::New()
             {
-                // v8::Isolate::Scope isolate_scope(isolate);
                 v8::HandleScope scope_1(isolate);
                 v8::Local<v8::Context> context = context_v.Get(isolate);
                 const v8::Context::Scope context_scope(context);
@@ -228,11 +235,6 @@ namespace jsb::tests
                 class1 = builder1.Build();
                 context->Global()->Set(context, impl::Helper::new_string(isolate, "B1"), class1.Get(isolate)).Check();
                 Essentials::register_(isolate, context, context->Global());
-            // }
-            // {
-            //     v8::HandleScope scope_1(isolate);
-            //     v8::Local<v8::Context> context = context_v.Get(isolate);
-            //     const v8::Context::Scope context_scope(context);
 
                 impl::ClassBuilder builder2 = impl::ClassBuilder::New<IF_ObjectFieldCount>(isolate, "B2", StubBindings::constructor, 0);
                 builder2.Inherit(class1);
@@ -283,7 +285,8 @@ return 1+1;
             }
         }
         context_v.Reset();
-        isolate->Dispose();
+        // frees the isolate as well, after unregistering it from the Node platform
+        impl::Node::dispose_isolate(node_state, isolate);
     }
 
     TEST_CASE("[jsb] StringNameCache")
