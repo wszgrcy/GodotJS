@@ -18,7 +18,7 @@ on:
 
 # Global Settings
 env:
-  # Ideally we'd use dev_mode=yes. Unfortunately, v8 headers contain warnings. So we manually set some dev_mode options.
+  # Ideally we'd use dev_mode=yes. Unfortunately, the V8 headers shipped inside the Node bundle emit warnings. So we manually set some dev_mode options.
   SCONS_FLAGS: >-
     verbose=yes
     warnings=extra

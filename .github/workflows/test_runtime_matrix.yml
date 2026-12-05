@@ -31,7 +31,7 @@ jobs:
         if: matrix.runtime == 'host-node' || matrix.runtime == 'web-browser'
         uses: actions/download-artifact@v8
         with:
-          name: linux-editor-${{ inputs.version }}-v8
+          name: linux-editor-${{ inputs.version }}-node
           path: runtime-artifacts/host-node
 
       - name: ⏬ Download web-browser template artifact

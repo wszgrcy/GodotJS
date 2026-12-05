@@ -22,7 +22,7 @@ env:
   # 源码和编译命令，不看编译器版本；runner 镜像一升级（GCC 换了），旧编译器产的
   # .o 会被当成有效继续用。把镜像版本写进缓存名，换镜像时改这里，整批缓存自动重建。
   RUNNER_TAG: u24
-  # Ideally we'd use dev_mode=yes. Unfortunately, v8 headers contain warnings. So we manually set some dev_mode options.
+  # Ideally we'd use dev_mode=yes. Unfortunately, the V8 headers shipped inside the Node bundle emit warnings. So we manually set some dev_mode options.
   SCONS_FLAGS: >-
     verbose=yes
     warnings=extra
@@ -46,7 +46,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        engine: [ v8 ]
+        engine: [ node ]
         target: ${{ inputs.release && fromJSON('[ "editor","template_release","template_debug"]') || fromJSON('["editor"]') }}
     steps:
       - name: Checkout Godot
@@ -205,7 +205,7 @@ jobs:
   # - accesskit is off: it needs a downloaded SDK and has nothing to do with the
   #   JS runtime under test.
   build-linux-asan:
-    name: Linux (ASan, v8)
+    name: Linux (ASan, node)
     # 与 build-linux 保持一致，理由见那里的 runs-on 说明
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -246,7 +246,7 @@ jobs:
       - name: Restore Godot build cache
         uses: ./.github/actions/godot-cache-restore
         with:
-          cache-name: linux-${{ env.RUNNER_TAG }}-asan-${{inputs.version}}-v8
+          cache-name: linux-${{ env.RUNNER_TAG }}-asan-${{inputs.version}}-node
         continue-on-error: true
 
       - name: Setup Python and SCons
@@ -269,7 +269,7 @@ jobs:
       - name: Save Godot build cache
         uses: ./.github/actions/godot-cache-save
         with:
-          cache-name: linux-${{ env.RUNNER_TAG }}-asan-${{inputs.version}}-v8
+          cache-name: linux-${{ env.RUNNER_TAG }}-asan-${{inputs.version}}-node
         continue-on-error: true
 
       # The [jsb] test cases need the test project compiled: the helpers check

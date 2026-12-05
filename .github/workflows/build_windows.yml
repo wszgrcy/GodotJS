@@ -19,7 +19,7 @@ on:
 # Global Settings
 # SCONS_CACHE for windows must be set in the build environment
 env:
-  # Ideally we'd use dev_mode=yes. Unfortunately, v8 headers contain warnings. So we manually set some dev_mode options.
+  # Ideally we'd use dev_mode=yes. Unfortunately, the V8 headers shipped inside the Node bundle emit warnings. So we manually set some dev_mode options.
   SCONS_FLAGS: >-
     verbose=yes
     warnings=extra
@@ -41,7 +41,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        engine: [v8]
+        engine: [node]
         target: ${{ inputs.release && fromJSON('["editor","template_release","template_debug"]') || fromJSON('["editor"]') }}
     steps:
       - name: Checkout Godot
