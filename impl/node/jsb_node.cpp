@@ -163,6 +163,46 @@ namespace jsb
                 return path.is_empty() ? String("godot") : path;
             }
 
+            /**
+             * 把 node 的 worker_threads 里“我是什么线程”那一组值改成报错（读一下就抛）。
+             *
+             * 只对跑在 Godot 后台线程上的那份环境（Shadow）做。node 的 worker_threads 不按线程区分：
+             * isMainThread / threadId 是它按整个进程算出来的，一个进程里嵌的第二份、第三份 node 环境
+             * 拿到的都是“我就是主线程”，与这份代码实际跑在哪条线程上无关。node 也没给嵌入方留改写
+             * 这份身份的入口，所以这里给不出真值，只能让它干脆问不出来：把 isMainThread 改成 false
+             * 同样不准，还会让包以为自己在 worker 里，去读只有 node 真的起过 worker 才可能有的
+             * parentPort / workerData。
+             */
+            void make_thread_identity_unanswerable(v8::Isolate* isolate, v8::Local<v8::Context> context)
+            {
+                constexpr char source[] = R"JS(
+(() => {
+	const workerThreads = process.getBuiltinModule("node:worker_threads");
+	for (const name of ["isMainThread", "threadId", "parentPort", "workerData", "resourceLimits", "threadName"]) {
+		Object.defineProperty(workerThreads, name, {
+			configurable: true,
+			enumerable: true,
+			get() {
+				throw new Error("GodotJS: worker_threads." + name + " cannot be answered in this environment. " +
+					"This GodotJS environment runs on a Godot background thread, which is neither Node's main thread " +
+					"nor a thread started by worker_threads, so Node reports '" + name + "' from the whole process and " +
+					"any value it gives would be wrong. Ask the engine which thread this is: OS.get_thread_caller_id()");
+			},
+		});
+	}
+})();
+)JS";
+
+                const v8::TryCatch try_catch(isolate);
+                const v8::MaybeLocal<v8::Value> result = Helper::eval(isolate, context,
+                        source, static_cast<int>(sizeof(source) - 1), "jsb.node.thread-identity.js");
+                if (result.IsEmpty())
+                {
+                    const CharString detail = describe_error(isolate, context, try_catch.Exception()).utf8();
+                    JSB_LOG(Warning, "node: this background environment could not be marked as such: %s", detail.get_data());
+                }
+            }
+
             // 转 libuv 与 node 线程池的任务，直到这一轮没有事情可做。收尾时用，上限只是防止转不干净时挂死。
             void drain(NodeState* state, v8::Isolate* isolate)
             {
@@ -284,7 +324,7 @@ namespace jsb
             return node::NewContext(isolate);
         }
 
-        bool Node::start(NodeState* state, v8::Isolate* isolate, v8::Local<v8::Context> context)
+        bool Node::start(NodeState* state, v8::Isolate* isolate, v8::Local<v8::Context> context, bool p_background_thread)
         {
             jsb_check(!state->env);
 
@@ -345,6 +385,11 @@ namespace jsb
                 add_process_listener(isolate, context, "uncaughtException", ReportUncaughtException);
                 add_process_listener(isolate, context, "unhandledRejection", ReportUnhandledRejection);
                 add_process_listener(isolate, context, "rejectionHandled", ReportLateHandledRejection);
+
+                if (p_background_thread)
+                {
+                    make_thread_identity_unanswerable(isolate, context);
+                }
             }
 
             drain(state, isolate);

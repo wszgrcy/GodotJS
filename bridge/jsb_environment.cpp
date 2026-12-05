@@ -308,7 +308,7 @@ namespace jsb
                 // 让 node 把 process、console、定时器这些全局装上；node 的模块钩子也要在这之后才装得上。
                 // 「哪条 Promise 拒结到最终都没人接」由 node 自己判（见 impl::Node::start 里挂的那个监听器），
                 // 这里不能再换掉 isolate 的 PromiseRejectCallback：一换掉，node 那套拒结记账就不运行了。
-                const bool node_started = impl::Node::start(node_, isolate_, context);
+                const bool node_started = impl::Node::start(node_, isolate_, context, p_params.type == Type::Shadow);
                 jsb_checkf(node_started, "cannot load the Node environment");
 #endif
 

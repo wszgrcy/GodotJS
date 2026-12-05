@@ -31,7 +31,8 @@ interface ProbeResult {
 	processIsObject: boolean;
 	typescriptStrip: boolean;
 	createRequire: boolean;
-	isMainThread: boolean;
+	/** worker_threads 里“我是什么线程”那一组值，每条要么是该值的 JSON，要么是 "unanswerable" */
+	threadIdentity: Record<string, string>;
 	dynamicImport: string;
 	writtenWithNodeFs: boolean;
 }
@@ -76,8 +77,11 @@ function checkFacts(label: string, report: ProbeScan) {
 /**
  * 动态 import 的结果由 probe 用 Node 的 fs 写成 user:// 下的一份 JSON。
  * 读不到这份文件就是那份环境的队列没清过——动态 import 的后续还压着，没兑现。
+ *
+ * onMainThread 说清这份结果是在哪一份环境里采的：worker_threads 的线程身份只在那份真的
+ * 主线程上才答得出来。
  */
-function checkDynamicImport(label: string, text: string): ProbeResult {
+function checkDynamicImport(label: string, text: string, onMainThread: boolean): ProbeResult {
 	expect(`${label} 写了结果文件`, text !== "", true);
 	const result = JSON.parse(text) as ProbeResult;
 	expect(`${label} 动态 import 拿到的模块内容`, result.dynamicImport, "shadow-target-ok");
@@ -85,9 +89,16 @@ function checkDynamicImport(label: string, text: string): ProbeResult {
 	expect(`${label} 结果文件里的 process`, result.processIsObject, true);
 	expect(`${label} 结果文件里的 TypeScript 转译`, result.typescriptStrip, true);
 	expect(`${label} 结果文件里的 createRequire`, result.createRequire, true);
-	// GodotJS 的 Shadow 环境不是 Node 的 worker，所以 Node 自己按环境变量算出来的这份标记两边都是 true；
-	// “确实换了线程”这件事由上面那条线程号断言负责。
-	expect(`${label} Node 眼里两份环境都不是 worker`, result.isMainThread, true);
+	if (onMainThread) {
+		// 主环境就是 Node 所在的那条线程，这几个值答得出来，而且与线程号断言对得上
+		expect(`${label} isMainThread 答得出来`, result.threadIdentity.isMainThread, "true");
+	} else {
+		// Shadow 环境既不是 Node 的主线程，也不是 worker_threads 开的线程，Node 给的任何值都是谎话，
+		// 所以这几条一律问不出来（读一下就报错）。线程真的换过，由上面那条线程号断言负责。
+		for (const name of ["isMainThread", "threadId", "parentPort", "workerData", "resourceLimits"]) {
+			expect(`${label} ${name} 不报假值`, result.threadIdentity[name], "unanswerable");
+		}
+	}
 	return result;
 }
 
@@ -111,7 +122,7 @@ export default class TestShadow extends gd.Node {
 			expect("后台线程真的换了线程", String(background.caller_thread_id) !== mainThreadId, true);
 			checkFacts("后台线程(Shadow)", background);
 			// Shadow 环境没有逐帧回调，它那份队列在脚本装载收尾时被清了一次，到这里已经写好了
-			const shadowResult = checkDynamicImport("后台线程(Shadow)", callv(scanner, "probe_result_text"));
+			const shadowResult = checkDynamicImport("后台线程(Shadow)", callv(scanner, "probe_result_text"), false);
 
 			// Shadow 里执行脚本不能把它的 globalThis 渗到主环境来
 			expect("Shadow 没有把 __jsbShadowProbe 写进主环境", (globalThis as any).__jsbShadowProbe, undefined);
@@ -125,7 +136,7 @@ export default class TestShadow extends gd.Node {
 
 			// 主环境的队列由引擎每帧清一次，动态 import 的后续要等下一帧才兑现
 			await new Promise((resolve) => setTimeout(resolve, 100));
-			const mainResult = checkDynamicImport("主环境", callv(scanner, "probe_result_text"));
+			const mainResult = checkDynamicImport("主环境", callv(scanner, "probe_result_text"), true);
 
 			console.log("Shadow 环境读到的 Node 特征:", JSON.stringify(shadowResult));
 			console.log("主环境读到的 Node 特征:", JSON.stringify(mainResult));

@@ -26,9 +26,26 @@ const facts = ((globalThis as any).__jsbShadowProbe ??= {}) as Record<string, un
 facts.processIsObject = typeof process === "object";
 facts.typescriptStrip = process.features.typescript === "strip";
 facts.createRequire = typeof require("node:module").createRequire === "function";
-// GodotJS 的 Shadow 环境不是 Node 的 worker：Node 自己那份按环境变量判断的标记照实记下来，
-// 两边都该是 true。真正的"换没换线程"由 GDScript 那侧读的线程号来证明。
-facts.isMainThread = require("node:worker_threads").isMainThread;
+facts.threadIdentity = readThreadIdentity();
+
+/**
+ * 逐条记下 worker_threads 里“我是什么线程”那一组值答不答得出来。
+ *
+ * Node 的 worker_threads 按整个进程算这份身份，认不出 GodotJS 开在后台线程上的 Shadow 环境，
+ * 在那份环境里这些值被做成了“问不出来”（读一下就报错）。详见 impl/node/jsb_node.cpp。
+ */
+function readThreadIdentity(): Record<string, string> {
+	const workerThreads = require("node:worker_threads");
+	const answers: Record<string, string> = {};
+	for (const name of ["isMainThread", "threadId", "parentPort", "workerData", "resourceLimits"]) {
+		try {
+			answers[name] = JSON.stringify(workerThreads[name]) ?? "undefined";
+		} catch {
+			answers[name] = "unanswerable";
+		}
+	}
+	return answers;
+}
 
 // 登记导出属性这件事本身也是在这份环境里执行脚本，登记得动就说明脚本类这套接好了。
 function exportFact(factName: string) {

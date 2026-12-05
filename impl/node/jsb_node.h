@@ -44,7 +44,11 @@ namespace jsb
             static v8::Local<v8::Context> create_context(NodeState* state, v8::Isolate* isolate);
 
             // 跑完 node 的自举。之后 process、Buffer、node: 内置模块、module.registerHooks 才可用。
-            static bool start(NodeState* state, v8::Isolate* isolate, v8::Local<v8::Context> context);
+            //
+            // p_background_thread = true 说明这份环境跑在 Godot 的后台线程上（Shadow）。
+            // node 分不出这件事，会把这份环境当成主线程；start 负责把它说清，见 jsb_node.cpp 里的
+            // make_thread_identity_unanswerable。
+            static bool start(NodeState* state, v8::Isolate* isolate, v8::Local<v8::Context> context, bool p_background_thread);
 
             // 停掉 node 环境并释放它的 isolate 数据，但先不动 isolate 本身。
             // 调用时 isolate 与 context 必须还处于已 Entered 状态（process 的 exit 钩子在这里跑）。
