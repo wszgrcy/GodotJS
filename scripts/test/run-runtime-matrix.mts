@@ -1,7 +1,8 @@
 import { spawn, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, Server as HttpServer } from "node:http";
 import { basename, dirname, extname, join, resolve } from "node:path";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
 const __filename: string = fileURLToPath(import.meta.url);
@@ -259,6 +260,75 @@ function hostBinaryPredicate(filePath: string) {
     }
 
     return /^godot\.windows\.editor/.test(name) && name.endsWith(".exe");
+}
+
+/**
+ * 这份引擎能导包吗（是 editor 构建吗）。
+ *
+ * 导出（`--export-debug`）只在 editor 构建里存在：拿 template_debug 那份去导出，引擎会把这个参数当
+ * 不认识，转身把项目当游戏跑一遍然后退出码 0 —— 发布目录里一个文件都没有，测试只能等到超时。
+ * `--version` 两种构建一模一样，只有 `--help` 的选项图例写着这份构建是什么。
+ */
+function isEditorBuild(binaryPath: string): boolean {
+    const result = spawnSync(binaryPath, ["--help"], { encoding: "utf-8" });
+    const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
+    return /this build =\s*editor/i.test(output);
+}
+
+/**
+ * 找出那份能导包的引擎。导出浏览器包要先在主机上跑一遍导出，这一步必须要 editor 构建。
+ *
+ * 依次试：`GODOTJS_EDITOR` 显式指定的 → `GODOT` 指的那份（它本身是 editor 构建时）→
+ * 引擎产物目录里的 editor 构建 → `tests/bin` 下拷来的主机档宿主。
+ */
+function resolveExportBinary(hostBinaryPath: string | null): string {
+    const candidates: { path: string; why: string }[] = [];
+
+    if (process.env.GODOTJS_EDITOR) {
+        candidates.push({ path: resolve(process.env.GODOTJS_EDITOR), why: "GODOTJS_EDITOR" });
+    }
+
+    if (hostBinaryPath) {
+        candidates.push({ path: hostBinaryPath, why: "the host runtime binary" });
+    }
+
+    if (process.env.GODOT) {
+        const sibling = findNewestFile(hostBinaryPredicate);
+
+        if (sibling) {
+            candidates.push({ path: sibling, why: `the editor build next to GODOT (${godotBinDir()})` });
+        }
+    }
+
+    if (existsSync(testsBinDir)) {
+        const copied = readdirSync(testsBinDir).find((name) => name.startsWith("godot-host-"));
+
+        if (copied) {
+            candidates.push({ path: join(testsBinDir, copied), why: "the host runtime binary copied into tests/bin" });
+        }
+    }
+
+    const tried: string[] = [];
+
+    for (const candidate of candidates) {
+        if (!existsSync(candidate.path)) {
+            tried.push(`${candidate.path} (${candidate.why}) — 文件不在`);
+            continue;
+        }
+
+        if (!isEditorBuild(candidate.path)) {
+            tried.push(`${candidate.path} (${candidate.why}) — 不是 editor 构建，导不了包`);
+            continue;
+        }
+
+        return candidate.path;
+    }
+
+    throw new Error(
+        "web export needs an editor build of the engine (a template build silently ignores --export-debug and \n" +
+        `exports nothing). tried:\n  ${tried.join("\n  ") || "nothing"}\n` +
+        "Set GODOTJS_EDITOR to an editor build, or build one: scons platform=<platform> target=editor dev_build=yes",
+    );
 }
 
 function expectedWebTemplateNameForRuntime(runtimeName: string) {
@@ -648,7 +718,65 @@ class CdpPipeClient {
     }
 }
 
-async function runWebProject(label: string, hostNodeBinaryPath: string, templatePath: string, runtimeName: string): Promise<void> {
+// 页面上出现这些字样才算“有什么东西真出事了”。普通的 console.log / 引擎自己的日志不算。
+const webAccidentPatterns = [
+    /^Uncaught(\s+\(in\s+promise\))?\b/i,
+    /\[jsb\]\[Error\]/,
+];
+
+// 浏览器自己报的取资源失败。JS 那边同样会报一次带栈的异常，这边只是浏览器的抹平报告，
+// 重复统计一遍没有意义；音频 worklet 在无头环境取不到也是环境问题，不是代码问题。
+const webNoisePatterns = [
+    /Failed to load resource/i,
+    /Access to script at/i,
+    /net::ERR_/,
+    /Unable to load a worklet's module/,
+];
+
+interface NodeOnlyExceptionRule {
+    /** 这条路径在浏览器里会出现的两种名字：引擎风格的 res://...，和发布包里的文件地址 */
+    needle: string;
+    why: string;
+}
+
+/**
+ * 从测试工程的分档清单生成“这些报错是测试素材故意造的”的名单。
+ * 清单里登记了哪些东西只在 Node 跑，那它们报的错就是预料中的，不能当事故。
+ */
+function readNodeOnlyExceptionRules(): NodeOnlyExceptionRule[] {
+    const profilePath = join(projectPath, "run-profile.json");
+
+    if (!existsSync(profilePath)) {
+        throw new Error(`the test project has no ${profilePath}; without the run profile the browser tier cannot tell an intentional fixture error apart from a real accident`);
+    }
+
+    const profile = JSON.parse(readFileSync(profilePath, "utf-8")) as { nodeOnlyPaths?: { path?: string; reason?: string }[] };
+    const rules: NodeOnlyExceptionRule[] = [];
+
+    for (const entry of profile.nodeOnlyPaths ?? []) {
+        const path = typeof entry.path === "string" ? entry.path : "";
+
+        if (path.length === 0) {
+            continue;
+        }
+
+        const reason = typeof entry.reason === "string" && entry.reason.length > 0
+            ? entry.reason
+            : "(分档清单里这条没写理由)";
+        const tail = path.startsWith("res://") ? path.slice("res://".length) : path;
+        rules.push({ needle: path, why: `${path}：${reason}` });
+        rules.push({ needle: `godotjs/res/${tail}`, why: `${path}：${reason}` });
+    }
+
+    return rules;
+}
+
+function firstLine(text: string): string {
+    const line = text.split("\n")[0] ?? text;
+    return line.length > 300 ? `${line.slice(0, 300)}…` : line;
+}
+
+async function runWebProject(label: string, exportBinaryPath: string, templatePath: string, runtimeName: string): Promise<void> {
     const exportDir = join(testsBinDir, `${runtimeName}-export`);
 
     rmSync(exportDir, { recursive: true, force: true });
@@ -658,11 +786,96 @@ async function runWebProject(label: string, hostNodeBinaryPath: string, template
     const restorePreset = generateWebExportPreset(templatePath, exportPath);
 
     try {
-        runCommand(`${label} export`, hostNodeBinaryPath, ["--headless", "--path", projectPath, "--export-debug", "Web", exportPath], {
+        runCommand(`${label} export`, exportBinaryPath, ["--headless", "--path", projectPath, "--export-debug", "Web", exportPath], {
             cwd: projectPath,
         });
     } finally {
         restorePreset();
+    }
+
+    // 导包失败的时候引擎未必给非 0 退出码（拿错构建就是），直接查产物比信退出码可靠。
+    for (const required of ["index.html", "index.js", "index.wasm", "index.pck", join("godotjs", "modules.json")]) {
+        if (!existsSync(join(exportDir, required))) {
+            throw new Error(`${label}: the web export did not produce ${required} — check that the export ran with an editor build`);
+        }
+    }
+
+    const consoleLines: string[] = [];
+    const accidents: { text: string; expectedBy: string | null }[] = [];
+    const accidentRules = readNodeOnlyExceptionRules();
+    let noiseCount = 0;
+    let settled = false;
+    let failureSentinelLine: string | null = null;
+    // 这两个要在下面打开调试连接的时候填上；控制台的输出是从浏览器进程那边进来的，那边拿不到
+    // promise 的 resolve/reject，所以用变量递过去。
+    let resolveRun: () => void = () => {};
+    let rejectRun: (message: string) => void = () => {};
+
+    function noteAccident(text: string) {
+        if (webNoisePatterns.some((pattern) => pattern.test(text))) {
+            noiseCount += 1;
+            return;
+        }
+        const rule = accidentRules.find((candidate) => text.includes(candidate.needle));
+        accidents.push({ text, expectedBy: rule?.why ?? null });
+    }
+
+    function watchConsole(line: string) {
+        // 用例自己报的失败先认（它带的标记可能在多行消息的后面几行），然后才是完成哨兵。
+        if (line.includes(testFailureSentinelPrefix)) {
+            if (failureSentinelLine === null) {
+                failureSentinelLine = line;
+                // 延迟一下再判，让后面的输出先进缓冲区，报错的时候能看到完整的上下文。
+                setTimeout(() => {
+                    rejectRun(`${label}: reported failure sentinel: ${failureSentinelLine}`);
+                }, 250);
+            }
+            return;
+        }
+
+        if (line.includes(testSentinel)) {
+            finishByAccidentVerdict();
+            return;
+        }
+
+        for (const pattern of webBootstrapFailurePatterns) {
+            if (pattern.test(line)) {
+                rejectRun(`${label}: matched failure pattern: ${String(pattern)}`);
+                return;
+            }
+        }
+
+        if (webAccidentPatterns.some((pattern) => pattern.test(line))) {
+            noteAccident(line);
+        }
+    }
+
+    /**
+     * 看到了完成哨兵不等于过了：一路上报错的东西可能不少，得先把它们全部分类。
+     * 按分档清单能对上号的（测试素材故意造的异常）只统计不判负，对不上号的每一条都是真事故。
+     */
+    function finishByAccidentVerdict() {
+        const expected = accidents.filter((entry) => entry.expectedBy !== null);
+        const unexpected = accidents.filter((entry) => entry.expectedBy === null);
+
+        for (const entry of expected) {
+            console.log(`${label}: 预期异常 —— ${firstLine(entry.text)}\n    归到 ${entry.expectedBy}`);
+        }
+
+        if (noiseCount > 0) {
+            console.log(`${label}: ${String(noiseCount)} 条浏览器自己报的取资源失败，不单独判定（JS 那边会报出带调用链的同一条错）`);
+        }
+
+        if (expected.length > 0 || noiseCount > 0) {
+            console.log(`${label}: 共认出 ${String(expected.length)} 条预期异常`);
+        }
+
+        if (unexpected.length > 0) {
+            rejectRun(`${label}: ${String(unexpected.length)} 条不在分档清单里的报错：\n${unexpected.slice(0, 20).map((entry) => `  ${firstLine(entry.text)}`).join("\n")}`);
+            return;
+        }
+
+        resolveRun();
     }
 
     const browserExe = detectBrowserExecutable();
@@ -670,6 +883,9 @@ async function runWebProject(label: string, hostNodeBinaryPath: string, template
     if (!browserExe) {
         throw new Error(`${label}: no Chrome/Chromium browser found. Set GODOTJS_TEST_BROWSER to an executable path.`);
     }
+
+    // 浏览器自己的页面数据放临时目录，别跟手头开着的 Chrome 抢默认个人页
+    const browserProfileDir = mkdtempSync(join(tmpdir(), "godotjs-web-test-"));
 
     const browser = spawn(browserExe, [
         "--headless=new",
@@ -682,6 +898,11 @@ async function runWebProject(label: string, hostNodeBinaryPath: string, template
         "--disable-gpu-sandbox",
         "--no-first-run",
         "--no-default-browser-check",
+        // 页面里的 console 输出走这条日志通道：CDP 的 Runtime.consoleAPICalled 并不是所有构建都会送，
+        // 而 stderr 这份一直在（Godot 自己的 web 测试也是这么读控制台的）。
+        "--enable-logging=stderr",
+        "--v=0",
+        `--user-data-dir=${browserProfileDir}`,
         "--remote-debugging-pipe",
         "about:blank",
     ], {
@@ -707,12 +928,22 @@ async function runWebProject(label: string, hostNodeBinaryPath: string, template
     );
     const browserErrorTail: string[] = [];
 
+    // Chrome 把页面里每一次 console 调用写成一行：
+    //   [pid:tid:日期:INFO:CONSOLE:行号] "内容", source: <地址> (行号)
+    // 内容里有换行的（比如整个错误堆栈）会被拆成好几行，只有头一行带这个前缀。
+    const chromeConsoleLine = /^\[[^\]]*:(?:INFO|WARNING|ERROR):CONSOLE:\d+\] "(.*)", source: (\S+)/;
+
     browser.stderr?.setEncoding("utf-8");
     browser.stderr?.on("data", (chunk: string | Buffer) => {
         const text = typeof chunk === "string" ? chunk : chunk.toString("utf-8");
         for (const line of text.split(/\r?\n/)) {
             const trimmed = line.trim();
             if (!trimmed) {
+                continue;
+            }
+            const consoleMatch = chromeConsoleLine.exec(trimmed);
+            if (consoleMatch) {
+                onConsoleText(consoleMatch[1]);
                 continue;
             }
             browserErrorTail.push(trimmed);
@@ -722,18 +953,25 @@ async function runWebProject(label: string, hostNodeBinaryPath: string, template
         }
     });
 
+    function onConsoleText(line: string) {
+        if (line.length === 0) {
+            return;
+        }
+        consoleLines.push(line);
+        if (consoleLines.length > 4000) {
+            consoleLines.shift();
+        }
+        watchConsole(line);
+    }
     try {
         const targetUrl = `http://127.0.0.1:${String(staticServer.port)}/index.html`;
 
         await new Promise<void>((resolve, reject) => {
             const sentinelTimeout = setTimeout(() => {
-                reject(new Error(`${label}: timed out waiting for sentinel log`));
+                rejectWithTail(`${label}: timed out waiting for sentinel log`);
             }, 120000);
 
-            const consoleTail: string[] = [];
             const workerSessions = new Set<string>();
-            let settled = false;
-            let failureSentinelLine: string | null = null;
             const detachEventListener = cdp.onEvent((message: CdpPipeMessage) => {
                 const method = message.method;
                 if (typeof method !== "string") {
@@ -777,12 +1015,9 @@ async function runWebProject(label: string, hostNodeBinaryPath: string, template
                             ? exceptionText
                             : "unknown exception";
 
-                    if (rendered.includes("Unable to load a worklet's module")) {
-                        pushConsoleLine(`${sourcePrefix}${rendered}`);
-                        return;
-                    }
-
-                    rejectWithTail(`${label}: ${sourcePrefix}browser runtime exception thrown: ${rendered}`);
+                    // 抛出来的异常整段（连堆栈）先收着，等看到完成哨兵再一起分：故意抛错的素材
+                    // 报的错不算事故，认不出来的才是。
+                    noteAccident(`${sourcePrefix}${rendered}`);
                     return;
                 }
 
@@ -800,40 +1035,9 @@ async function runWebProject(label: string, hostNodeBinaryPath: string, template
                     }
 
                     const line = `${sourcePrefix}${parts.join(" ")}`;
-                    pushConsoleLine(line);
-
-                    if (line.includes(testFailureSentinelPrefix)) {
-                        if (failureSentinelLine === null) {
-                            failureSentinelLine = line;
-                            setTimeout(() => {
-                                rejectWithTail(`${label}: reported failure sentinel: ${failureSentinelLine}`);
-                            }, 250);
-                        }
-                        return;
-                    }
-
-                    for (const pattern of webBootstrapFailurePatterns) {
-                        if (pattern.test(line)) {
-                            rejectWithTail(`${label}: matched failure pattern: ${String(pattern)}`);
-                            return;
-                        }
-                    }
-
-                    if (line.includes(testSentinel)) {
-                        resolveDone();
-                    }
+                    onConsoleText(line);
                 }
             });
-
-            function pushConsoleLine(line: string) {
-                if (line.length === 0) {
-                    return;
-                }
-                consoleTail.push(line);
-                if (consoleTail.length > 80) {
-                    consoleTail.shift();
-                }
-            }
 
             function rejectWithTail(message: string) {
                 if (settled) {
@@ -843,13 +1047,17 @@ async function runWebProject(label: string, hostNodeBinaryPath: string, template
                 clearTimeout(sentinelTimeout);
                 cdp.close();
 
-                const tail = consoleTail.length > 0
-                    ? `\nConsole tail:\n${consoleTail.slice(-200).join("\n")}`
+                const tail = consoleLines.length > 0
+                    ? `\nConsole tail:\n${consoleLines.slice(-200).join("\n")}`
                     : "";
                 const browserTail = browserErrorTail.length > 0
                     ? `\nBrowser stderr tail:\n${browserErrorTail.slice(-200).join("\n")}`
                     : "";
-                reject(new Error(`${message}${tail}${browserTail}`));
+                const unexpected = accidents.filter((entry) => entry.expectedBy === null);
+                const accidentPart = unexpected.length > 0
+                    ? `\n没预期的报错（共 ${String(unexpected.length)} 条）:\n${unexpected.slice(0, 20).map((entry) => `  ${firstLine(entry.text)}`).join("\n")}`
+                    : "";
+                reject(new Error(`${message}${accidentPart}${tail}${browserTail}`));
             }
 
             function resolveDone() {
@@ -861,6 +1069,9 @@ async function runWebProject(label: string, hostNodeBinaryPath: string, template
                 cdp.close();
                 resolve();
             }
+
+            resolveRun = resolveDone;
+            rejectRun = rejectWithTail;
 
             (async () => {
                 try {
@@ -915,6 +1126,7 @@ async function runWebProject(label: string, hostNodeBinaryPath: string, template
     } finally {
         await staticServer.close();
         browser.kill("SIGTERM");
+        rmSync(browserProfileDir, { recursive: true, force: true });
     }
 }
 
@@ -1072,7 +1284,7 @@ async function main(): Promise<void> {
                 return;
             }
 
-            await runWebProject(run.runtime, hostNodeBinary, run.template, run.runtime);
+            await runWebProject(run.runtime, resolveExportBinary(hostNodeBinary), run.template, run.runtime);
 
             results.push({ runtime: run.runtime, status: "PASS" });
         } catch (error) {
