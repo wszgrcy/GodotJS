@@ -22,6 +22,12 @@ config/features=PackedStringArray("4.7")
 
 _Config="*res://tests/singleton/config-singleton.ts"
 
+[GodotJS]
+
+; `pkg-fixtures` 里放了一份自带的包（`fx-pkg`），拿它验 package.json 的 exports / imports。
+; 当真依赖用不合适（node_modules 靠 pnpm install 装，不入库），所以登记成一条说明符的搜索路径
+runtime/core/additional_search_paths=PackedStringArray("res://pkg-fixtures")
+
 [input]
 
 test_input_action={

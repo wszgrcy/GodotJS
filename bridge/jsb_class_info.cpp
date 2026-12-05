@@ -315,24 +315,18 @@ namespace jsb
         }
     }
 
-    bool ScriptClassInfo::_parse_script_class(v8::Isolate* isolate, const v8::Local<v8::Context>& p_context, JavaScriptModule& p_module)
+    bool ScriptClassInfo::_parse_script_class(v8::Isolate* isolate, const v8::Local<v8::Context>& p_context, LoadedScript& p_script, const v8::Local<v8::Value>& p_exports)
     {
-        if (p_module.exports.IsEmpty())
+        const String& source_filepath = p_script.source_info.source_filepath;
+        if (!p_script.is_script_module())
         {
-            JSB_LOG(VeryVerbose, "(script-parser) no exports %s", p_module.source_info.source_filepath);
+            JSB_LOG(VeryVerbose, "(script-parser) non-res module %s", source_filepath);
             return false;
         }
-        // only classes in files of godot package system could be used as godot js script
-        if (!p_module.source_info.source_filepath.begins_with("res://")
-            || p_module.source_info.source_filepath.begins_with("res://node_modules"))
-        {
-            JSB_LOG(VeryVerbose, "(script-parser) non-res module %s", p_module.source_info.source_filepath);
-            return false;
-        }
-        const v8::Local<v8::Value> exports = p_module.exports.Get(isolate);
+        const v8::Local<v8::Value> exports = p_exports;
         if (!exports->IsObject())
         {
-            JSB_LOG(VeryVerbose, "(script-parser) non-standard module %s", p_module.source_info.source_filepath);
+            JSB_LOG(VeryVerbose, "(script-parser) non-standard module %s", source_filepath);
             return false;
         }
         Environment* environment = Environment::wrap(isolate);
@@ -341,9 +335,9 @@ namespace jsb
             || !default_val->IsObject())
         {
 #if JSB_WITH_WEB
-            JSB_LOG(VeryVerbose, "(script-parser) no default object %s exports(%d)", p_module.source_info.source_filepath, p_module.exports.get_internal_id());
+            JSB_LOG(VeryVerbose, "(script-parser) no default object %s", source_filepath);
 #else
-            JSB_LOG(VeryVerbose, "(script-parser) no default object %s", p_module.source_info.source_filepath);
+            JSB_LOG(VeryVerbose, "(script-parser) no default object %s", source_filepath);
 #endif
             return false;
         }
@@ -354,7 +348,7 @@ namespace jsb
         if (!class_obj->Get(p_context, jsb_symbol(environment, ClassId)).ToLocal(&class_id_val) || !class_id_val->IsUint32())
         {
             // ignore a javascript which does not inherit from a native class (directly and indirectly both)
-            JSB_LOG(VeryVerbose, "(script-parser) base class is non-godot object class %s", p_module.source_info.source_filepath);
+            JSB_LOG(VeryVerbose, "(script-parser) base class is non-godot object class %s", source_filepath);
             return false;
         }
 
@@ -363,38 +357,38 @@ namespace jsb
         jsb_check(internal::VariantUtil::is_valid_name(environment->get_native_class(native_class_id)->name));
 
         //TODO maybe we should always add new GodotJS class instead of refreshing the existing one (for simpler reloading flow, such as directly replacing prototype of a existing instance javascript object)
-        ScriptClassInfoPtr existed_class_info = environment->find_script_class(p_module.script_class_id);
+        ScriptClassInfoPtr existed_class_info = environment->find_script_class(p_script.script_class_id);
         if (!existed_class_info)
         {
             ScriptClassID script_class_id;
             existed_class_info = environment->add_script_class(script_class_id);
-            p_module.script_class_id = script_class_id;
-            existed_class_info->module_id = p_module.id;
+            p_script.script_class_id = script_class_id;
+            existed_class_info->module_id = p_script.id;
         }
 
         // trick: save godot class id for convenience of getting it in JS class constructor
-        if (!class_obj->Set(p_context, jsb_symbol(environment, ClassModuleId), environment->get_string_value(p_module.id)).FromMaybe(false))
+        if (!class_obj->Set(p_context, jsb_symbol(environment, ClassModuleId), environment->get_string_value(p_script.id)).FromMaybe(false))
         {
-            JSB_LOG(Warning, "(script-parser) failed to set class module id for %s", p_module.source_info.source_filepath);
+            JSB_LOG(Warning, "(script-parser) failed to set class module id for %s", source_filepath);
             return false;
         }
 
         v8::Local<v8::Value> prototype_val;
         if (!class_obj->Get(p_context, jsb_name(environment, prototype)).ToLocal(&prototype_val) || !prototype_val->IsObject())
         {
-            JSB_LOG(Warning, "(script-parser) class prototype is missing for %s", p_module.source_info.source_filepath);
+            JSB_LOG(Warning, "(script-parser) class prototype is missing for %s", source_filepath);
             return false;
         }
         v8::Local<v8::Value> base_proto_val;
         if (!prototype_val.As<v8::Object>()->Get(p_context, jsb_name(environment, __proto__)).ToLocal(&base_proto_val) || !base_proto_val->IsObject())
         {
-            JSB_LOG(Warning, "(script-parser) base prototype is missing for %s", p_module.source_info.source_filepath);
+            JSB_LOG(Warning, "(script-parser) base prototype is missing for %s", source_filepath);
             return false;
         }
         v8::Local<v8::Value> dt_base_obj_val;
         if (!base_proto_val.As<v8::Object>()->Get(p_context, jsb_name(environment, constructor)).ToLocal(&dt_base_obj_val) || !dt_base_obj_val->IsObject())
         {
-            JSB_LOG(Warning, "(script-parser) base constructor is missing for %s", p_module.source_info.source_filepath);
+            JSB_LOG(Warning, "(script-parser) base constructor is missing for %s", source_filepath);
             return false;
         }
         const v8::Local<v8::Object> dt_base_obj = dt_base_obj_val.As<v8::Object>();
@@ -403,15 +397,15 @@ namespace jsb
         v8::Local<v8::Value> dt_base_tag;
         if (!dt_base_obj->Get(p_context, jsb_symbol(environment, ClassModuleId)).ToLocal(&dt_base_tag))
         {
-            JSB_LOG(Warning, "(script-parser) failed to read base class module id for %s", p_module.source_info.source_filepath);
+            JSB_LOG(Warning, "(script-parser) failed to read base class module id for %s", source_filepath);
             return false;
         }
         existed_class_info->base_script_module_id = dt_base_tag->IsString() ? environment->get_string_name(dt_base_tag.As<v8::String>()) : StringName();
         JSB_LOG(Verbose, "%s script %d inherits script module %s native: %d",
-            p_module.source_info.source_filepath, p_module.script_class_id, existed_class_info->base_script_module_id, *native_class_id);
+            source_filepath, p_script.script_class_id, existed_class_info->base_script_module_id, *native_class_id);
 
-        jsb_check(existed_class_info->base_script_module_id != p_module.id);
-        jsb_check(existed_class_info->module_id == p_module.id);
+        jsb_check(existed_class_info->base_script_module_id != p_script.id);
+        jsb_check(existed_class_info->module_id == p_script.id);
         existed_class_info->native_class_id = native_class_id;
 
         return _parse_script_class_iterate(isolate, p_context, existed_class_info, class_obj);

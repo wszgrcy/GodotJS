@@ -1,10 +1,9 @@
-#include "jsb_node_esm_resolver.h"
+#include "jsb_node_loader.h"
 
 #if JSB_WITH_NODE
 
 #include "jsb_bridge_helper.h"
 #include "jsb_environment.h"
-#include "jsb_module.h"
 
 #include "../internal/jsb_path_util.h"
 
@@ -135,68 +134,111 @@ namespace jsb {
         isolate->SetHostImportModuleWithPhaseDynamicallyCallback(&host_import_module_with_phase_dynamically);
     }
 
-    bool load_module_via_node(Environment *p_env, const String &p_asset_path, JavaScriptModule &p_module)
+    bool list_module_children_via_node(Environment *p_env, const String &p_module_id, Vector<String> &r_files)
+    {
+        const v8::Local<v8::Object> api = global_api(p_env->get_isolate(), p_env->get_context(), { "jsb", "node" });
+        if (api.IsEmpty()) {
+            return false;
+        }
+        v8::Isolate *isolate = p_env->get_isolate();
+        const v8::Local<v8::Context> context = p_env->get_context();
+        const v8::Local<v8::Value> fn = read_field(isolate, context, api, "moduleChildren");
+        if (!fn->IsFunction()) {
+            return false;
+        }
+
+        const v8::TryCatch try_catch(isolate);
+        v8::Local<v8::Value> argv[] = { impl::Helper::new_string(isolate, p_module_id) };
+        v8::Local<v8::Value> result;
+        if (!fn.As<v8::Function>()->Call(context, api, 1, argv).ToLocal(&result) || !result->IsArray()) {
+            return false;
+        }
+
+        const v8::Local<v8::Array> files = result.As<v8::Array>();
+        for (uint32_t i = 0; i < files->Length(); i++) {
+            v8::Local<v8::Value> item;
+            if (!files->Get(context, i).ToLocal(&item) || !item->IsString()) {
+                continue;
+            }
+            // Node 交回的是磁盘地址，统一换回资源路径再去查文件
+            r_files.append(ProjectSettings::get_singleton()->localize_path(impl::Helper::to_string(isolate, item)));
+        }
+        return true;
+    }
+
+    bool forget_module_via_node(Environment *p_env, const String &p_module_id)
+    {
+        const v8::Local<v8::Object> api = global_api(p_env->get_isolate(), p_env->get_context(), { "jsb", "node" });
+        if (api.IsEmpty()) {
+            return false;
+        }
+        v8::Isolate *isolate = p_env->get_isolate();
+        const v8::Local<v8::Context> context = p_env->get_context();
+        const v8::Local<v8::Value> fn = read_field(isolate, context, api, "forget");
+        if (!fn->IsFunction()) {
+            return false;
+        }
+
+        // 清不掉就算了（没进过缓存、或者解析不了），不能把个异常到调用方手上
+        const v8::TryCatch try_catch(isolate);
+        v8::Local<v8::Value> argv[] = { impl::Helper::new_string(isolate, p_module_id) };
+        v8::Local<v8::Value> result;
+        if (!fn.As<v8::Function>()->Call(context, api, 1, argv).ToLocal(&result)) {
+            return false;
+        }
+        return result->IsTrue();
+    }
+
+    bool require_module_via_node(Environment *p_env, const String &p_specifier, v8::Local<v8::Value> &r_exports)
     {
         v8::Isolate *isolate = p_env->get_isolate();
         const v8::Local<v8::Context> context = isolate->GetCurrentContext();
 
         const v8::Local<v8::Object> api = global_api(isolate, context, { "jsb", "node" });
         if (api.IsEmpty()) {
-            impl::Helper::throw_error(isolate, jsb_format("GodotJS: node's module loader is not installed in this environment, cannot load '%s'", p_asset_path));
+            impl::Helper::throw_error(isolate, jsb_format("GodotJS: node's module loader is not installed in this environment, cannot load '%s'", p_specifier));
             return false;
         }
-        const v8::Local<v8::Value> load_module = read_field(isolate, context, api, "tryRequire");
-        if (!load_module->IsFunction()) {
-            impl::Helper::throw_error(isolate, jsb_format("GodotJS: node's module loader has no tryRequire entry, cannot load '%s'", p_asset_path));
+        const v8::Local<v8::Value> try_require = read_field(isolate, context, api, "tryRequire");
+        if (!try_require->IsFunction()) {
+            impl::Helper::throw_error(isolate, jsb_format("GodotJS: node's module loader has no tryRequire entry, cannot load '%s'", p_specifier));
             return false;
         }
 
-        // module.filename / module.path 由这里负责填（引擎自己跑 CommonJS 时是 load_from_evaluator 填的）
-        v8::Local<v8::Object> module_obj = p_module.module.Get(isolate);
-        module_obj->Set(context, jsb_name(p_env, filename), impl::Helper::new_string(isolate, p_asset_path)).Check();
-        module_obj->Set(context, jsb_name(p_env, path), impl::Helper::new_string(isolate, internal::PathUtil::dirname(p_asset_path))).Check();
-
-        // 递说明符给 Node 之前先换回资源路径：模块 id 只能是资源路径这一套，
-        // 同一个文件从 CJS 还是从 Node 的图里进来，都得是同一个 id
-        const String asset_path = ProjectSettings::get_singleton()->localize_path(p_asset_path);
-
-        v8::Local<v8::Value> specifier = impl::Helper::new_string(isolate, asset_path);
+        // 说明符原样递给 Node：它长什么样（res:// / user:// / preset:// / 裸名字）由加载钩子判。
+        // 这里不能拿 localize_path 加 res:// 前缀——那会把内嵌模块名当成项目里的文件
+        v8::Local<v8::Value> specifier = impl::Helper::new_string(isolate, p_specifier);
         v8::Local<v8::Value> box;
-        if (!load_module.As<v8::Function>()->Call(context, api, 1, &specifier).ToLocal(&box) || !box->IsObject()) {
-            p_module.load_failed = true;
+        if (!try_require.As<v8::Function>()->Call(context, api, 1, &specifier).ToLocal(&box) || !box->IsObject()) {
             return false;
         }
 
         const v8::Local<v8::Object> result = box.As<v8::Object>();
         const v8::Local<v8::Value> ok = read_field(isolate, context, result, "ok");
         if (!ok->IsBoolean()) {
-            impl::Helper::throw_error(isolate, jsb_format("GodotJS: node's module loader returned an unexpected result for '%s'", p_asset_path));
-            p_module.load_failed = true;
+            impl::Helper::throw_error(isolate, jsb_format("GodotJS: node's module loader returned an unexpected result for '%s'", p_specifier));
             return false;
         }
 
         if (!ok->IsTrue()) {
-            p_module.load_failed = true;
             // 把原来的异常原样挂回去：调用方看到的原因跟模块里 throw 出来的一致（带顶层 await 的模块
-            // 就由 Node 自己说“require 不了”），同一个模块再加载一次也报同一个错
+            // 就由 Node 自己说“require 不了”），同一个模块再读一次也报同一个错
             const v8::Local<v8::Value> error_value = read_field(isolate, context, result, "error_value");
             if (!error_value.IsEmpty() && !error_value->IsUndefined()) {
                 // Node 把模块求值的失败先做成一个被 reject 的 promise，再由 require 把这个 reject 换成抛出的异常。
                 // 那个 promise 不会有人再去接（Node 自己也只是把它换成异常），不勾掉的话，
                 // 帧末会把同一个异常当成未处理的 Promise 拒结再报一次。
                 p_env->drop_promise_rejection(error_value);
-                p_module.load_error.Reset(isolate, error_value);
                 isolate->ThrowException(error_value);
             } else {
-                impl::Helper::throw_error(isolate, jsb_format("GodotJS: failed to load ES module '%s'", p_asset_path));
+                impl::Helper::throw_error(isolate, jsb_format("GodotJS: failed to load module '%s'", p_specifier));
             }
             return false;
         }
 
-        // 模块的 exports 就是导出的命名空间
-        const v8::Local<v8::Value> ns = read_field(isolate, context, result, "value");
-        module_obj->Set(context, jsb_name(p_env, exports), ns).Check();
-        p_module.exports.Reset(isolate, ns.As<v8::Object>());
+        // ES 模块交回来的是命名空间，CommonJS 交回来的是 module.exports，JSON 是解出来的值：
+        // 这里不做区分，拿着直接用
+        r_exports = read_field(isolate, context, result, "value");
         return true;
     }
 } // namespace jsb

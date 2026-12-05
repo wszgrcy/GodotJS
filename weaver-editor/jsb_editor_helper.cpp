@@ -44,21 +44,15 @@ bool GodotJSEditorHelper::_request_codegen(jsb::JSEnvironment& p_env, GodotJSScr
     v8::Local<v8::Context> context = p_env->get_context();
 
     p_script->load_module_if_missing();
-    String module_id = p_script->get_module_id();
-    jsb::JavaScriptModule* module = p_env->get_module_cache().find(module_id);
+    const String module_id = p_script->get_module_id();
 
-    if (module == nullptr)
+    // 直读 require 的返回值：Node 缓存的就是同一个导出对象，不会多读一份
+    v8::Local<v8::Value> module_exports;
+    if (!p_env->require_module(module_id, module_exports))
     {
         JSB_LOG(Warning, "Codegen failed to load module script '%s'.", p_script->get_path());
         return false;
     }
-
-    if (module->exports.IsEmpty())
-    {
-        return false;
-    }
-
-    v8::Local<v8::Value> module_exports = module->exports.Get(isolate);
 
     if (module_exports.IsEmpty() || !module_exports->IsObject())
     {

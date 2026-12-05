@@ -180,11 +180,11 @@ class TestNodeLoader extends godot.Node {
 				() => nodeRequire(`${FIXTURES}/fx-cjs-ts.cts`).godot_node_is_function, true);
 
 			// 内嵌模块：源码在构建时嵌进了引擎二进制，不查任何目录。引擎启动时就是靠这几份把类型注入
-			// 装起来的，这里再按模块名读一遗，确认名字表、剥类型、执行这条链路在项目运行环境里也通。
+			// 装起来的，这里再按模块名读一遍，确认名字表、剥类型、执行这条链路在项目运行环境里也通。
 			expectNoThrow("内嵌模块 godot.lib.api 能用", () => typeof require("godot.lib.api").jsb.internal, "object");
 			expectNoThrow("内嵌模块 godot.annotations 能用", () => typeof require("godot.annotations").createClassBinder, "function");
 			expectNoThrow("内嵌模块 jsb.core 能用", () => typeof require("jsb.core").$wait, "function");
-			// 启动时已经加载过一遗，再 require 一次拿到的是同一份导出，不会再执行一遗
+			// 启动时已经加载过一遍，再 require 一次拿到的是同一份导出，不会再执行一遍
 			expectNoThrow("重复 require 内嵌模块拿到同一份导出", () => require("jsb.inject") === require("jsb.inject"), true);
 			// 下面两份只在带编辑器的引擎里有：菜单里“生成类型”用的就是 jsb.editor.codegen，
 			// 输出面板的脚本补全用的就是 jsb.editor.main。
@@ -194,9 +194,9 @@ class TestNodeLoader extends godot.Node {
 				expectNoThrow("内嵌模块 jsb.editor.main 的补全能跑",
 					() => require("jsb.editor.main").auto_complete("requi").has("require"), true);
 			}
-			// 名字表里没有的名字不应该被当成内嵌模块收走：它要走普通的查找，报“找不到”
+			// 名字表里没有的名字不应该被当成内嵌模块收走：它要走普通的查找，报 Node 的“找不到模块”
 			expectThrowsIncluding("名字表里没有的名字不会命中内嵌模块",
-				() => require("jsb.not-a-module"), "unknown module");
+				() => require("jsb.not-a-module"), "Cannot find module");
 
 			// 类型剥离只剥不转译：enum / 装饰器要转译才能跑，这里必须报 Node 的原话，我们不兜
 			expectThrowsIncluding("require 用 enum 的 .ts",
@@ -244,6 +244,52 @@ class TestNodeLoader extends godot.Node {
 			// 装钩子不能动 GodotJS 自己的 require：项目里所有脚本都走这条路
 			expectNoThrow("GodotJS 的 require 仍然读得到 CommonJS",
 				() => require("./fx-book.js").pages, 320);
+
+			// ---- Node 的 CommonJS 语义 ----
+			// 模块外壳的参数、`__filename`/`__dirname`、`require.cache`、循环依赖、包里的 exports/imports
+			// 现在全部由 Node 在管，下面这些断言读的就是 Node 自己交回来的东西。
+			const cjsShape = nodeRequire(`${FIXTURES}/fx-cjs-shape.js`);
+			expectNoThrow("模块外壳的 exports / module 在位",
+				() => cjsShape.paramTypes.exports === "object" && cjsShape.paramTypes.module === "object", true);
+			expectNoThrow("模块外壳的 require 是个函数", () => cjsShape.paramTypes.require, "function");
+			expectNoThrow("模块外壳的 __filename / __dirname 是字符串",
+				() => cjsShape.paramTypes.filename === "string" && cjsShape.paramTypes.dirname === "string", true);
+			expectNoThrow("__filename 指的就是这份文件自己",
+				() => cjsShape.filename.replace(/\\/g, "/").endsWith("tests/node-loader/fx-cjs-shape.js"), true);
+			expectNoThrow("__dirname 是这份文件所在的目录",
+				() => cjsShape.dirname.replace(/\\/g, "/").endsWith("tests/node-loader"), true);
+			expectNoThrow("require 拿到的就是 module.exports", () => cjsShape.exportsIsModuleExports, true);
+			expectNoThrow("require.cache 在模块里也能用", () => cjsShape.requireHasCache, true);
+			expectNoThrow("require.resolve 在模块里也能用", () => cjsShape.requireHasResolve, true);
+			expectNoThrow("module.children 是个数组", () => cjsShape.moduleHasChildren, true);
+
+			// 模块只缓存一份；删掉缓存里那一条，下一轮 require 会重新执行（编辑器热重载就是这个动作）
+			const counterPath = `${FIXTURES}/fx-cjs-counter.js`;
+			const counterFirst = nodeRequire(counterPath).loads;
+			const counterKey = Object.keys(nodeRequire.cache)
+				.find((key) => key.replace(/\\/g, "/").endsWith("tests/node-loader/fx-cjs-counter.js"));
+			expectNoThrow("读过的模块在 require.cache 里占一条", () => typeof counterKey, "string");
+			expectNoThrow("缓存里那一份就是 require 交回来的那个对象", () => nodeRequire.cache[counterKey].exports, nodeRequire(counterPath));
+			expectNoThrow("反复 require 不会重跑（计数不变）", () => nodeRequire(counterPath).loads, counterFirst);
+			expectNoThrow("删掉 require.cache 里的那一条", () => delete nodeRequire.cache[counterKey], true);
+			expectNoThrow("删掉之后再 require 会重新执行一遍", () => nodeRequire(counterPath).loads, counterFirst + 1);
+
+			// 循环依赖：不报错，拿到的是对方“此刻”的导出对象
+			const cycleA = nodeRequire(`${FIXTURES}/fx-cjs-cycle-a.js`);
+			expectNoThrow("循环依赖：a 读到 b 写好的名字", () => cycleA.nameFromB, "b");
+			expectNoThrow("循环依赖：b 引回去时 a 还没写完（名字一个都列不出）", () => cycleA.keysOfASeenByB, "");
+			expectNoThrow("循环依赖：两边引用的是同一个模块对象", () => cycleA.cycleIsOneInstance, true);
+
+			// 包里的 package.json：入口、子路径、内部别名都由 Node 按规范读
+			expectNoThrow("包的入口走 package.json 的 exports", () => require("fx-pkg").name, "fx-pkg-main");
+			expectNoThrow("包声明的子路径能引到", () => require("fx-pkg").fromSubpath, "sub");
+			expectNoThrow("子路径能引到包里的 .json", () => require("fx-pkg").fromData, "data-json");
+			expectNoThrow("包内部别名 imports（#internal）能用", () => require("fx-pkg").fromImports, "internal");
+			expectThrowsIncluding("没写进 exports 的文件引不到", () => require("fx-pkg/hidden"), "not defined by");
+
+			// node 内置模块：带 `node:` 前缀的写法直接用
+			expectNoThrow("require node: 内置模块", () => typeof require("node:util").types, "object");
+			expectNoThrow("node:path 能用", () => require("node:path").posix.basename("a/b/c.ts"), "c.ts");
 
 			// GodotJS 脚本里的 import()：这条路仍由 GodotJS 自己的解析器负责
 			await expectNoThrowAsync("import() .mjs 的 perimeter()",

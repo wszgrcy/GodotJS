@@ -330,9 +330,10 @@ namespace jsb
             if (new_target->Get(context, jsb_symbol(environment, ClassModuleId)).ToLocal(&module_id_value) && module_id_value->IsString())
             {
                 const StringName script_module_id = environment->get_string_name(module_id_value.As<v8::String>());
-                jsb_check(environment->get_module_cache().find(script_module_id));
+                const LoadedScript* script_module = environment->find_script_module(script_module_id);
+                jsb_check(script_module);
                 JSB_LOG(Verbose, "(newbind) constructing %s(%s) which extends %s(%d) from script",
-                    environment->get_script_class(environment->get_module_cache().find(script_module_id)->script_class_id)->js_class_name, script_module_id,
+                    environment->get_script_class(script_module->script_class_id)->js_class_name, script_module_id,
                     class_name, class_id);
                 ScriptClassInfo::instantiate(environment, script_module_id, self);
                 return;

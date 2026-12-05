@@ -112,32 +112,32 @@ bool GodotJSExportPlugin::export_raw_file(const String& p_path, bool p_remap)
     return true;
 }
 
-bool GodotJSExportPlugin::export_module_files(const jsb::JavaScriptModule& p_module, bool p_remap)
+bool GodotJSExportPlugin::export_module_files(const jsb::LoadedScript& p_script, bool p_remap)
 {
     // 内嵌模块的源码已经在引擎二进制里（模块地址用 `preset://` 前缀，见 jsb_node_module_hooks.cpp），
     // 没有要打包的文件，也不是 res:// 下的文件，不用去读
-    if (p_module.source_info.source_filepath.begins_with("preset://"))
+    if (p_script.source_info.source_filepath.begins_with("preset://"))
     {
         return true;
     }
-    if (!export_raw_file(p_module.source_info.source_filepath, p_remap))
+    if (!export_raw_file(p_script.source_info.source_filepath, p_remap))
     {
-        JSB_EXPORTER_LOG(Error, "can't read JS source from %s", p_module.source_info.source_filepath);
+        JSB_EXPORTER_LOG(Error, "can't read JS source from %s", p_script.source_info.source_filepath);
         return false;
     }
 
     if (jsb::internal::Settings::is_packaging_with_source_map())
     {
-        const String source_map_path = p_module.source_info.source_filepath + ".map";
+        const String source_map_path = p_script.source_info.source_filepath + ".map";
         if (!export_raw_file(source_map_path, false))
         {
             JSB_EXPORTER_LOG(Verbose, "can't read the sourcemap from %s", source_map_path);
         }
     }
 
-    if (!p_module.source_info.package_filepath.is_empty() && !export_raw_file(p_module.source_info.package_filepath, false))
+    if (!p_script.source_info.package_filepath.is_empty() && !export_raw_file(p_script.source_info.package_filepath, false))
     {
-        JSB_EXPORTER_LOG(Error, "can't read the package.json from %s", p_module.source_info.package_filepath);
+        JSB_EXPORTER_LOG(Error, "can't read the package.json from %s", p_script.source_info.package_filepath);
         return false;
     }
     return true;
@@ -187,35 +187,21 @@ bool GodotJSExportPlugin::export_script_dependencies(const String& p_path, bool 
 
     // export dependent files.
     // force module loading. ensure the module hierarchy available.
-    if (jsb::JavaScriptModule* module; env_->load(p_path, &module) == OK)
+    if (jsb::LoadedScript* module; env_->load(p_path, &module) == OK)
     {
-        v8::Isolate* isolate = env_->get_isolate();
-        v8::Isolate::Scope isolate_scope(isolate);
-        v8::HandleScope handle_scope(isolate);
-        const v8::Local<v8::Context> context = env_->get_context();
-        v8::Context::Scope context_scope(context);
-
         export_module_files(*module, p_remap);
-        jsb::Environment* environment = jsb::Environment::wrap(isolate);
-        const v8::Local<v8::Object> module_obj = module->module.Get(isolate);
-        if (v8::Local<v8::Value> temp; module_obj->Get(context, jsb_name(environment, children)).ToLocal(&temp) && temp->IsArray())
+
+        // 依赖关系直接问 Node：跑过的模块都记着自己 require 进来的那些文件
+        Vector<String> dependencies;
+        if (!env_->list_required_children(p_path, dependencies))
         {
-            const v8::Local<v8::Array> children = temp.As<v8::Array>();
-            const int32_t len = (int32_t) children->Length();
-            for (int i = 0; i < len; i++)
+            JSB_EXPORTER_LOG(Verbose, "no dependency list for %s, it was not loaded by node", p_path);
+        }
+        for (const String& filename : dependencies)
+        {
+            if (export_script_dependencies(filename, false))
             {
-                if (children->Get(context, i).ToLocal(&temp) && temp->IsObject())
-                {
-                    const v8::Local<v8::Object> child = temp.As<v8::Object>();
-                    if (child->Get(context, jsb_name(environment, filename)).ToLocal(&temp))
-                    {
-                        const String filename = jsb::impl::Helper::to_string(isolate, temp);
-                        if (export_script_dependencies(filename, false))
-                        {
-                            JSB_EXPORTER_LOG(Verbose, "export dependent source: %s", filename);
-                        }
-                    }
-                }
+                JSB_EXPORTER_LOG(Verbose, "export dependent source: %s", filename);
             }
         }
     }

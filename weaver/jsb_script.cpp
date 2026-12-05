@@ -115,7 +115,7 @@ ScriptInstance* GodotJSScript::instance_create(const v8::Local<v8::Object>& p_th
     jsb_check(loaded_);
 
     jsb::JSEnvironment env(get_path(), p_is_temp_allowed);
-    jsb::JavaScriptModule* module = nullptr;
+    jsb::LoadedScript* module = nullptr;
     const Error err = env->load(script_class_info_.module_id, &module);
     jsb_ensuref(module && err == OK, "JS Module not found: %s", script_class_info_.module_id);
     const jsb::NativeClassID native_class_id = env->get_script_class(module->script_class_id)->native_class_id;
@@ -184,7 +184,7 @@ ScriptInstance* GodotJSScript::instance_construct(Object* p_this, bool p_is_temp
         return shadow_instance;
     }
 
-    jsb::JavaScriptModule* module = nullptr;
+    jsb::LoadedScript* module = nullptr;
     const Error err = env->load(script_class_info_.module_id, &module);
     jsb_ensuref(module && err == OK, "JS Module not found: %s", script_class_info_.module_id);
 
@@ -515,7 +515,7 @@ void GodotJSScript::load_module_immediately()
     loaded_ = true;
     base.unref();
     source_changed_cache = true;
-    jsb::JavaScriptModule* module;
+    jsb::LoadedScript* module;
     if (const Error err = env->load(path, &module); err != OK)
     {
         script_class_info_ = {};
@@ -562,7 +562,7 @@ void GodotJSScript::load_module_immediately()
             //TODO do not rely on ResourceLoader
             if (script_class_info_.base_script_module_id)
             {
-                jsb::JavaScriptModule* base_module = nullptr;
+                jsb::LoadedScript* base_module = nullptr;
                 const Error err = env->load(script_class_info_.base_script_module_id, &base_module);
                 jsb_ensuref(base_module && err == OK, "JS Module not found: %s", script_class_info_.base_script_module_id);
                 const Ref<Resource> base_res = ResourceLoader::load(base_module->source_info.source_filepath);
@@ -688,7 +688,7 @@ bool GodotJSScript::_update_exports(PlaceHolderScriptInstance* p_instance_to_upd
         jsb::JSEnvironment env(get_path(), true);
         env->check_internal_state();
 
-        jsb::JavaScriptModule* module = nullptr;
+        jsb::LoadedScript* module = nullptr;
         const Error err = env->load(script_class_info_.module_id, &module);
         jsb_ensuref(module && err == OK, "JS Module not found: %s", script_class_info_.module_id);
 

@@ -12,8 +12,6 @@
 #include "jsb_timer_action.h"
 #include "jsb_object_handle.h"
 #include "jsb_module_loader.h"
-#include "jsb_module_resolver.h"
-#include "jsb_async_module_manager.h"
 #include "jsb_string_name_cache.h"
 #include "jsb_array_buffer_allocator.h"
 #include "jsb_type_convert.h"
@@ -167,7 +165,6 @@ namespace jsb
 
         // module_id => loader
         HashMap<StringName, class IModuleLoader*> module_loaders_;
-        Vector<IModuleResolver*> module_resolvers_;
 
 #if JSB_WITH_ESSENTIALS
         JSTimerTags<uint64_t> timer_tags_;
@@ -196,9 +193,8 @@ namespace jsb
 
         internal::CFunctionPointers function_pointers_;
 
-        /** it's initially optional until accessed by code (calling get_async_module_manager) */
-        AsyncModuleManager* async_module_manager_ = nullptr;
-        JavaScriptModuleCache module_cache_;
+        // 读过的脚本模块：模块 id（资源路径）=> Godot 这边的记录，模块实例本身在 Node 的 require.cache 里
+        HashMap<StringName, LoadedScript> script_modules_;
 
         internal::TypeGen<TWeakRef<v8::Function>, internal::Index32>::UnorderedMap function_refs_; // backlink
         internal::SArray<TStrongRef<v8::Function>, internal::Index32> function_bank_;
@@ -213,9 +209,6 @@ namespace jsb
 
         HashMap<StringName, DeferredClassRegister> class_register_map_;
         StringName godot_primitive_map_[Variant::VARIANT_MAX];
-
-        // `godot.typeloader` 解析出来的模块地址，见 typeloader_module()
-        StringName typeloader_module_id_;
 
         internal::VariantInfoCollection variant_info_collection_;
 
@@ -351,35 +344,59 @@ namespace jsb
 
         void evaluate_default_values(ScriptClassInfo& p_class_info);
 
-        jsb_force_inline const JavaScriptModuleCache& get_module_cache() const { return module_cache_; }
-        jsb_force_inline JavaScriptModuleCache& get_module_cache() { return module_cache_; }
+        jsb_force_inline const HashMap<StringName, LoadedScript>& get_script_modules() const { return script_modules_; }
 
         /**
-         * 内嵌的 `godot.typeloader` 模块，给类型绑定后的回调与 `godot` 模块的按需加载用。
+         * 已经读过的模块在 Godot 这边的记录（脚本类归属、文件新旧）。没读过返回空。
          *
-         * 第一次调用走统一的说明符解析（它现在是个内嵌模块，进缓存的模块地址是解析后的地址，不是
-         * 这个说明符），之后都按解析出来的地址直接查缓存。返回空表示内嵌运行期没跑起来，
-         * 或者那份模块自己加载失败。
+         * 模块实例与导出对象都存在 Node 的加载器那里，这里查不到不表示那个模块不存在。
          */
-        const JavaScriptModule* typeloader_module();
+        LoadedScript* find_script_module(const StringName& p_module_id) const
+        {
+            const HashMap<StringName, LoadedScript>::ConstIterator it = script_modules_.find(p_module_id);
+            return it ? const_cast<LoadedScript*>(&it->value) : nullptr;
+        }
 
         /**
-         * [env thread only]
-         * Get async module manager.
+         * 内嵌的 `godot.typeloader` 的导出对象，给类型绑定后的回调与 `godot` 模块的按需加载用。
+         *
+         * 取一次存着。返回空表示内嵌运行期没跑起来，或者那份模块自己加载失败。
          */
-        AsyncModuleManager& get_async_module_manager();
+        v8::Local<v8::Value> typeloader_exports();
+
+        // 上面那份查询的缓存，见 `typeloader_exports`
+        v8::Global<v8::Value> typeloader_exports_;
 
         //NOTE AVOID USING THIS CALL, CONSIDERING REMOVING IT.
         //     eval from source
         JSValueMove eval_source(const char* p_source, int p_length, const String& p_filename, Error& r_err);
 
         /**
-         * \brief load a module script
-         * \param p_name module_id
-         * \param r_module internal module info, DO NOT STORE IT OUTSIDE OF REALM.
+         * \brief 读一个模块：读文件、套模块外壳、执行、缓存，全部交给 Node 的模块加载器
+         * \param p_name 模块 id（资源路径），或者一个能解析到文件的说明符
+         * \param r_script Godot 这边的模块记录，DO NOT STORE IT OUTSIDE OF REALM.
          * \return OK if compiled and run with no error
          */
-        Error load(const String& p_name, JavaScriptModule** r_module = nullptr);
+        Error load(const String& p_name, LoadedScript** r_script = nullptr);
+
+        /**
+         * C++ 这边要执行一个模块的入口：把说明符交给 Node 的 require，拿回导出对象。
+         *
+         * CommonJS 的模块外壳、`require.cache`、循环依赖、ES 模块、`.ts` 剥类型全部由 Node 负责。
+         * 返回 false 表示失败，异常已经挂在 isolate 上（调用方要么报出来，要么自己接掉）。
+         */
+        bool require_module(const String& p_specifier, v8::Local<v8::Value>& r_exports);
+
+        /**
+         * 让 Node 把这份模块忘掉，下一次 require 时重新执行它（编辑器里改了脚本之后的热重载）。
+         */
+        void forget_module(const StringName& p_module_id);
+
+        /**
+         * 这份模块直接 require 进来的那互文件（只一层），交回的是资源路径。
+         * 关系直读 Node 自己的模块图，GodotJS 不另建一份。返回 false 表示问不到。
+         */
+        bool list_required_children(const String& p_module_id, Vector<String>& r_files);
 
         //TODO is there a simple way to compile (validate) the script without any side effect?
         bool validate_script(const String& p_path);
@@ -387,10 +404,6 @@ namespace jsb
         NativeObjectID crossbind(Object* p_this, ScriptClassID p_class_id, const Variant** p_args, int p_argcount);
 
         void rebind(Object* p_this, ScriptClassID p_class_id);
-
-        v8::Local<v8::Function> _new_require_func(const String& p_module_id, bool p_expose_main = true);
-
-        bool _get_main_module(v8::Local<v8::Object>* r_main_module) const;
 
         // return nullptr if no register for `p_type_name`
         NativeClassInfoPtr expose_class(const StringName& p_type_name, NativeClassID* r_class_id = nullptr);
@@ -408,14 +421,8 @@ namespace jsb
             return class_register_map_.get(godot_primitive_map_[p_type]).id;
         }
 
-        // return false if something wrong with an exception thrown
-        // caller should handle the exception if it's not called from js
-        // `p_defer_esm_evaluation`: 只对原生 ESM 生效，见 `IModuleResolver::load`
-        JavaScriptModule* _load_module(const String& p_parent_id, const String& p_module_id, bool p_defer_esm_evaluation = false);
-
-        // manually scan changes of modules,
-        // will reload IMMEDIATELY
-        // (modules not attached with GodotJS script are not automatically reloaded by resource manager)
+        // 手动扫一遍模块文件改动，改了的就重新读（编辑器里没重启就拿到新代码靠这个）。
+        // 注意：没挂 GodotJS 脚本的模块不会被资源管理器自动通知。
         void scan_external_changes();
 
         // request to reload a module,
@@ -537,7 +544,7 @@ namespace jsb
         /// 记下一条「reject 时还没人接」的 Promise，等 `update()` 时再判要不要报。
         void note_promise_rejection(v8::Local<v8::Promise> p_promise, v8::Local<v8::Value> p_reason);
 
-        /// 放弃报这条拒绝：它的值已经被当成异常抛给脚本了（见 `load_module_via_node`）。
+        /// 放弃报这条拒绝：它的值已经被当成异常抛给脚本了（见 `require_module_via_node`）。
         void drop_promise_rejection(const v8::Local<v8::Value>& p_reason);
 
         /// 报掉还攒着、到现在仍然没人接的拒绝。帧末调用。
@@ -571,29 +578,8 @@ namespace jsb
             return loader != nullptr && loader->has_named_exports();
         }
 
-        class IModuleResolver* find_module_resolver(Environment* p_env, const String& p_referrer, const String& p_module_id, ModuleSourceInfo& r_source_info) const
-        {
-            for (IModuleResolver* resolver : module_resolvers_)
-            {
-                if (resolver->get_source_info(p_env, p_referrer, p_module_id, r_source_info))
-                {
-                    return resolver;
-                }
-            }
-
-            return nullptr;
-        }
-
-        template<typename T, typename... ArgumentTypes>
-        T& add_module_resolver(ArgumentTypes... p_args)
-        {
-            T* resolver = memnew(T(p_args...));
-            module_resolvers_.append(resolver);
-            return *resolver;
-        }
-
         /**
-         * \brief
+         * rief
          * \param p_type category of the class, a GodotObject class is also registered in `godot_classes_index` map
          * \param p_class_name class_name must be unique if it's a GodotObject class
          * \return

@@ -2,6 +2,9 @@
 
 #include "../jsb_project_preset.h"
 
+#include "core/io/dir_access.h"
+#include "core/io/file_access.h"
+
 namespace jsb
 {
     namespace
@@ -198,22 +201,13 @@ namespace jsb
 		return spec.startsWith("/") || spec.indexOf("://") > 0;
 	}
 
-	// `godot` 模块要晚一点取：钩子是环境刚建好时装的，那时候 GodotJS 的 typeloader 还没就绪，
-	// 当时就去拿 `godot` 会直接撞上引擎报错。真正读模块的时候已经在加载脚本了，那时才拿得到。
-	let fileAccess = null;
-	function godotFileAccess() {
-		if (fileAccess === null) {
-			fileAccess = globalThis.__jsbLoadEngineModule("godot").FileAccess;
-		}
-		return fileAccess;
-	}
-
+	// 文件在不在、读一份内容，都由 C++ 递过来的两扇窗负责（见 `__jsbFileExists` / `__jsbReadTextFile`）
 	function fileExists(spec) {
 		// 内嵌模块不是文件，别拿 `preset://` 去问 FileAccess（FileAccess 认不出这个协议）
 		if (!spec || presetNameOf(spec) !== null) {
 			return false;
 		}
-		return godotFileAccess().file_exists(spec);
+		return globalThis.__jsbFileExists(spec) === true;
 	}
 
 	const jsonCache = new Map();
@@ -225,7 +219,7 @@ namespace jsb
 		let parsed = null;
 		if (fileExists(path)) {
 			try {
-				parsed = JSON.parse(String(godotFileAccess().get_file_as_string(path)));
+				parsed = JSON.parse(String(globalThis.__jsbReadTextFile(path)));
 			} catch {
 				parsed = null;
 			}
@@ -390,7 +384,7 @@ namespace jsb
 		return best;
 	}
 
-	/** 包目录（dir）声明的入口里，包内子路径（`.` 或 `./sub/x.js`）指的是哪个文件 */
+	/** 包目录（dir）声明的入口里，包内子路径（`.` 或 `sub/x.js`）指的是哪个文件 */
 	function probePackage(dir, subpath) {
 		const packageJson = readJSON(joinSpec(dir, "package.json"));
 		if (packageJson === null) {
@@ -400,7 +394,9 @@ namespace jsb
 		if (exports === null) {
 			return null;
 		}
-		const match = exportsKey(exports, subpath);
+		// exports 的键都写成 `.` / `./sub`，子路径先归成这个形状再去比
+		const lookup = subpath === "." ? "." : "./" + subpath.replace(/^\.?\//, "");
+		const match = exportsKey(exports, lookup);
 		if (match === null) {
 			return null;
 		}
@@ -426,15 +422,60 @@ namespace jsb
 		return { packagePath: parts.slice(0, packageSegments).join("/"), subpath: parts.slice(packageSegments).join("/") || "." };
 	}
 
+	/** 包目录（dir）那份 package.json 有没有用 exports 圈定对外可见的文件 */
+	function packageDeclaresExports(dir) {
+		const packageJson = readJSON(joinSpec(dir, "package.json"));
+		return packageJson !== null && packageJson.exports !== undefined && packageJson.exports !== null;
+	}
+
 	/** 在一个 node_modules 或搜索路径里找裸说明符 */
 	function probeInRoot(root, specifier) {
 		const { packagePath, subpath } = splitPackage(specifier);
 		const target = joinSpec(root, packagePath);
 		if (subpath !== ".") {
-			return probePackage(target, subpath) ?? probePath(joinSpec(target, subpath));
+			const hit = probePackage(target, subpath);
+			if (hit !== null) {
+				return hit;
+			}
+			if (packageDeclaresExports(target)) {
+				// 包用 exports 圈定了外面能引哪几份文件，没列出来的就是引不到（Node 也是这么判的）
+				const error = new Error(`Package subpath './${subpath}' is not defined by "exports" in ${joinSpec(target, "package.json")}`);
+				error.code = "ERR_PACKAGE_PATH_NOT_EXPORTED";
+				throw error;
+			}
+			return probePath(joinSpec(target, subpath));
 		}
 		// 搜索路径底下也可能直接放着一个文件（`tests/test-status.js` 这类），不只有包
 		return probeDirectory(target) ?? probeFile(target);
+	}
+
+	/**
+	 * 包内部别名（`#internal` 这种写法）：从引用方往上找最近一份写了 `imports` 的 package.json，
+	 * 按那张表指到包内的文件。
+	 *
+	 * Node 自己认得这种写法，但它看不到资源包里的文件（res:// 下的 package.json 它读不到），
+	 * 这一步得我们先做掉。
+	 */
+	function probeImportsAlias(parentSpec, specifier) {
+		const root = protocolRoot(parentSpec);
+		for (let dir = dirnameSpec(parentSpec); ; dir = dirnameSpec(dir)) {
+			const packageJson = readJSON(joinSpec(dir, "package.json"));
+			if (packageJson !== null && packageJson.imports !== undefined && packageJson.imports !== null) {
+				const imports = packageJson.imports;
+				if (typeof imports !== "object") {
+					return null;
+				}
+				const match = exportsKey(imports, specifier);
+				if (match === null) {
+					return null;
+				}
+				const relative = exportsTarget(imports[match.key], match.subpath, match.wildcard);
+				return relative === null ? null : probeFile(joinSpec(dir, relative));
+			}
+			if (dir === root || dirnameSpec(dir) === dir) {
+				return null;
+			}
+		}
 	}
 
 	/** 引用方往上到协议根的 node_modules 链（跟 Node 同一条规则） */
@@ -512,6 +553,10 @@ namespace jsb
 		}
 		if (specifier.startsWith("./") || specifier.startsWith("../")) {
 			return probePath(joinSpec(dirnameSpec(parentSpec), specifier));
+		}
+		// `#` 开头是包内部别名，只能由包自己的 package.json 解释
+		if (specifier.startsWith("#")) {
+			return probeImportsAlias(parentSpec, specifier);
 		}
 		return probeBare(parentSpec, specifier);
 	}
@@ -697,16 +742,9 @@ namespace jsb
 	// 由下面那个 `godotjs:engine/` 地址转给 C++ 的取用入口（见 Environment::load_engine_module）。
 	const ENGINE_MODULE_PREFIX = "godotjs:engine/";
 
-	let fileAccess = null;
-	function godotFileAccess() {
-		if (fileAccess === null) {
-			fileAccess = globalThis.__jsbLoadEngineModule("godot").FileAccess;
-		}
-		return fileAccess;
-	}
-
+	// 文件在不在、读一份内容，都由 C++ 递过来的两扇窗负责（见 `__jsbFileExists` / `__jsbReadTextFile`）
 	function fileExists(spec) {
-		return spec ? godotFileAccess().file_exists(spec) : false;
+		return spec ? globalThis.__jsbFileExists(spec) === true : false;
 	}
 
 	// ---- res:// 与 file:// 地址的换算 ----
@@ -747,14 +785,23 @@ namespace jsb
 		return urlModule.pathToFileURL(spec).href;
 	}
 
+	/**
+	 * 把一个地址换回资源路径。Node 递过来的地址有两种形状：`file://` 地址，以及
+	 * CommonJS 模块的 `filename`（就是上面那个假根目录下的本地路径），两种都要认。
+	 * 不属于任何资源协议时返回 null。
+	 */
 	function urlToSpec(url) {
-		if (typeof url !== "string" || !url.startsWith("file:")) {
+		if (typeof url !== "string") {
 			return null;
 		}
-		let local;
-		try {
-			local = urlModule.fileURLToPath(url);
-		} catch {
+		let local = url;
+		if (url.startsWith("file:")) {
+			try {
+				local = urlModule.fileURLToPath(url);
+			} catch {
+				return null;
+			}
+		} else if (!url.startsWith(VFS_ROOT)) {
 			return null;
 		}
 		for (const entry of protocolRoots()) {
@@ -841,10 +888,61 @@ namespace jsb
 		return box;
 	}
 
+	/**
+	 * 让 Node 把这份模块忘掉，下一次 require 重新读文件、重新执行（编辑器里改了脚本之后热重载用）。
+	 *
+	 * 只能清 CommonJS 的缓存：Node 没给 ES 模块的模块图留清除入口，那类模块只能等下次启动。
+	 */
+	function forget(spec) {
+		const r = nodeRequireOf();
+		let filename;
+		try {
+			filename = r.resolve(spec);
+		} catch {
+			return false;
+		}
+		if (!(filename in r.cache)) {
+			return false;
+		}
+		delete r.cache[filename];
+		return true;
+	}
+
+	/**
+	 * 这个模块直接 require 进来的哪些文件（只一层）。导出打包时顺着它把依赖收齐。
+	 * 依赖关系不在 GodotJS 里另建一份，直接读 Node 模块图上的 children。
+	 */
+	function moduleChildren(spec) {
+		const r = nodeRequireOf();
+		let filename;
+		try {
+			filename = r.resolve(spec);
+		} catch {
+			return [];
+		}
+		const mod = r.cache[filename];
+		if (!mod || !Array.isArray(mod.children)) {
+			return [];
+		}
+		return mod.children.map((child) => child.filename).filter((name) => typeof name === "string");
+	}
+
 	const node = globalThis.jsb.node;
 
 	node.require = requireSpec;
 	node.tryRequire = tryRequire;
+	node.forget = forget;
+	node.moduleChildren = moduleChildren;
+
+	// 全局 `require` 换成 Node 的那一份：eval / 控制台里写 require(...) 时，跟模块里拿到的是同一套。
+	// createRequire 要等 Node 的内置模块都就位，所以做成取时才建，读到的始终是同一个 require 对象。
+	Object.defineProperty(globalThis, "require", {
+		configurable: true,
+		enumerable: true,
+		get() {
+			return nodeRequireOf();
+		},
+	});
 
 	node.esm = node.esm || {
 		/**
@@ -959,7 +1057,7 @@ namespace jsb
 			// （比如直接拿一个地址去 require）才自己算一遍
 			return {
 				format: context.format ?? moduleMap.format(spec),
-				source: String(godotFileAccess().get_file_as_string(spec)),
+				source: String(globalThis.__jsbReadTextFile(spec)),
 				shortCircuit: true,
 			};
 		},
@@ -1091,7 +1189,55 @@ namespace jsb
             }
             info.GetReturnValue().Set(impl::Helper::new_string(isolate, source));
         }
+
+        /** 这个路径上有没有文件（`res://` 连带 pck 一起问，磁盘路径问文件系统） */
+        bool path_has_file(const String& p_path)
+        {
+            if (p_path.is_empty())
+            {
+                return false;
+            }
+            const Ref<DirAccess> da = DirAccess::create_for_path(p_path);
+            return da.is_valid() && da->file_exists(p_path);
+        }
+
+        /** 这个路径上有没有文件。资源在 pck 里、还没解盘的时候 Node 自己完全看不见，全靠它判 */
+        void file_exists(const v8::FunctionCallbackInfo<v8::Value>& info)
+        {
+            v8::Isolate* isolate = info.GetIsolate();
+            if (info.Length() < 1 || !info[0]->IsString())
+            {
+                info.GetReturnValue().Set(false);
+                return;
+            }
+            const v8::HandleScope handle_scope(isolate);
+            info.GetReturnValue().Set(path_has_file(impl::Helper::to_string(isolate, info[0])));
+        }
+
+        /** 读一份文本文件（`res://` / `user://` / 磁盘绝对路径都认）；读不到返回 undefined */
+        void read_text_file(const v8::FunctionCallbackInfo<v8::Value>& info)
+        {
+            v8::Isolate* isolate = info.GetIsolate();
+            if (info.Length() < 1 || !info[0]->IsString())
+            {
+                info.GetReturnValue().SetUndefined();
+                return;
+            }
+            const v8::HandleScope handle_scope(isolate);
+            const String path = impl::Helper::to_string(isolate, info[0]);
+            if (!path_has_file(path))
+            {
+                info.GetReturnValue().SetUndefined();
+                return;
+            }
+            const String content = FileAccess::get_file_as_string(path);
+            info.GetReturnValue().Set(impl::Helper::new_string(isolate, content));
+        }
     } // namespace
+
+    // 钩子读文件靠上面那两扇窗（`__jsbFileExists` / `__jsbReadTextFile`），它们直接踩在 C++ 的
+    // FileAccess 上。不能绕到 `godot` 模块去拿 FileAccess：`godot` 模块要先加载 `godot.typeloader`，
+    // 而加载那份模块本身就要读文件，那就转回了。
 
     bool install_node_module_hooks(Environment* p_env)
     {
@@ -1118,6 +1264,16 @@ namespace jsb
         const v8::Local<v8::Function> preset_source = JSB_NEW_FUNCTION(context, embedded_module_source, {});
         context->Global()
                 ->Set(context, impl::Helper::new_string_ascii(isolate, "__jsbPresetSource"), preset_source)
+                .Check();
+
+        // 读文件的两扇窗（在不在、读一份文本），钩子直接踩 C++ 的 FileAccess，不经 `godot` 模块
+        const v8::Local<v8::Function> file_exists_func = JSB_NEW_FUNCTION(context, file_exists, {});
+        context->Global()
+                ->Set(context, impl::Helper::new_string_ascii(isolate, "__jsbFileExists"), file_exists_func)
+                .Check();
+        const v8::Local<v8::Function> read_text_file_func = JSB_NEW_FUNCTION(context, read_text_file, {});
+        context->Global()
+                ->Set(context, impl::Helper::new_string_ascii(isolate, "__jsbReadTextFile"), read_text_file_func)
                 .Check();
 
         // 说明符的搜索路径（工程根、res://node_modules、项目设置里额外加的），

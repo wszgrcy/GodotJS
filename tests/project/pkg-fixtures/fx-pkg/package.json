@@ -1,0 +1,13 @@
+{
+	"name": "fx-pkg",
+	"version": "1.0.0",
+	"main": "./main.js",
+	"exports": {
+		".": "./main.js",
+		"./sub": "./sub.js",
+		"./data": "./data.json"
+	},
+	"imports": {
+		"#internal": "./internal.js"
+	}
+}

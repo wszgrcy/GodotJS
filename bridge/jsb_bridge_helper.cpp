@@ -47,7 +47,7 @@ namespace jsb
                         break;
                     }
                     const StringName script_module_id = environment->get_string_name(cross_bind_sym.As<v8::String>());
-                    const JavaScriptModule* module = environment->get_module_cache().find(script_module_id);
+                    const LoadedScript* module = environment->find_script_module(script_module_id);
                     if (!module)
                     {
                         break;

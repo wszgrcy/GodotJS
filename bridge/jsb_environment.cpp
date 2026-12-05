@@ -5,14 +5,12 @@
 #include "jsb_transpiler.h"
 #include "jsb_ref.h"
 #include "jsb_bridge_helper.h"
-#include "jsb_builtins.h"
 #include "jsb_object_bindings.h"
 #include "jsb_type_convert.h"
 #include "jsb_class_register.h"
 #include "jsb_essentials.h"
-#include "jsb_node_esm_resolver.h"
+#include "jsb_node_loader.h"
 #include "jsb_thread_safe_for_nodes_scope.h"
-#include "jsb_node_module_resolver.h"
 #include "jsb_node_module_hooks.h"
 
 #include "../impl/node/jsb_node.h"
@@ -348,15 +346,7 @@ namespace jsb
                 isolate_->SetPromiseRejectCallback(PromiseRejectCallback_);
 #endif
 
-                // init module cache, and register the global 'require' function
-                {
-                    const v8::Local<v8::Object> cache_obj = v8::Object::New(isolate_);
-                    const v8::Local<v8::Function> require_func = JSB_NEW_FUNCTION(context, Builtins::_require, {});
-                    require_func->Set(context, jsb_name(this, cache), cache_obj).Check();
-                    require_func->Set(context, impl::Helper::new_string_ascii(isolate_, "moduleId"), v8::String::Empty(isolate_)).Check();
-                    global->Set(context, impl::Helper::new_string_ascii(isolate_, "require"), require_func).Check();
-                    module_cache_.init(isolate_, cache_obj);
-                }
+                // 全局 `require` 由加载钩子那一段装（装完就是 Node 的那一份 require）。
 
                 internal::StringNames& names = internal::StringNames::get_singleton();
 
@@ -459,17 +449,6 @@ namespace jsb
         timer_manager_.clear_all();
 #endif
 
-        for (IModuleResolver* resolver : module_resolvers_)
-        {
-            memdelete(resolver);
-        }
-        module_resolvers_.clear();
-        if (async_module_manager_)
-        {
-            memdelete(async_module_manager_);
-            async_module_manager_ = nullptr;
-        }
-
         for (KeyValue<StringName, IModuleLoader*>& pair : module_loaders_)
         {
             memdelete(pair.value);
@@ -497,18 +476,6 @@ namespace jsb
     void Environment::init()
     {
 #if JSB_WITH_NODE
-        // `node:fs` 这种写法只可能是 Node 的内置模块，先收掉，免得白跑一圈 res:// 查找
-        this->add_module_resolver<NodeModuleResolver>(/* p_prefix_only = */ true);
-#endif
-
-        // 文件类的模块都走这一个解析器：说明符怎么找成文件、按哪种格式读在加载钩子里判（见
-        // bridge/jsb_node_module_hooks.cpp），ES 模块 CommonJS 的分工在 DefaultModuleResolver::load 里分。
-        this->add_module_resolver<jsb::DefaultModuleResolver>();
-
-#if JSB_WITH_NODE
-        // 最后才轮到不带前缀的内置模块名（fs / os）：项目里同名文件/包先命中。
-        this->add_module_resolver<NodeModuleResolver>();
-
         // 脚本（不是 ES 模块）里写的 `import(...)`：node 给脚本准备的回调认不了 GodotJS 的脚本，自己登记一份
         install_node_esm_dynamic_import(this);
 #endif
@@ -560,7 +527,8 @@ namespace jsb
 
             context->SetAlignedPointerInEmbedderData(kContextEmbedderData, nullptr, v8::kEmbedderDataTypeTagDefault);
 
-            module_cache_.deinit();
+            script_modules_.clear();
+            typeloader_exports_.Reset();
             context_.Reset();
         }
 
@@ -1100,19 +1068,19 @@ namespace jsb
     void Environment::scan_external_changes()
     {
         check_internal_state();
-        Vector<StringName> requested_modules;
-        for (const KeyValue<StringName, JavaScriptModule*>& kv : module_cache_.modules_)
+        Vector<StringName> changed_modules;
+        for (KeyValue<StringName, LoadedScript>& kv : script_modules_)
         {
-            JavaScriptModule* module = kv.value;
-            // skip script modules which are managed by the godot editor
-            if (module->script_class_id) continue;
-            if (module->mark_as_reloading())
+            LoadedScript& script = kv.value;
+            // 挂着 Godot 脚本的那份由资源管理器通知（见 GodotJSScript::reload），这里只管其余的
+            if (script.script_class_id) continue;
+            if (script.mark_as_reloading())
             {
-                requested_modules.append(module->id);
+                changed_modules.append(kv.key);
             }
         }
 
-        for (const StringName& id : requested_modules)
+        for (const StringName& id : changed_modules)
         {
             JSB_LOG(Verbose, "changed module check: %s", id);
             load(id);
@@ -1122,10 +1090,9 @@ namespace jsb
     ModuleReloadResult::Type Environment::mark_as_reloading(const StringName& p_name)
     {
         check_internal_state();
-        if (JavaScriptModule* module = module_cache_.find(p_name))
+        if (LoadedScript* script = find_script_module(p_name))
         {
-            jsb_check(!module->source_info.source_filepath.is_empty());
-            if (module->is_reloading() || module->mark_as_reloading())
+            if (script->is_reloading() || script->mark_as_reloading())
             {
                 return ModuleReloadResult::Requested;
             }
@@ -1134,169 +1101,121 @@ namespace jsb
         return ModuleReloadResult::NoSuchModule;
     }
 
-    JavaScriptModule* Environment::_load_module(const String& p_parent_id, const String& p_module_id, bool p_defer_esm_evaluation)
+    void Environment::forget_module(const StringName& p_module_id)
     {
-        JSB_BENCHMARK_SCOPE(JSRealm, _load_module);
+#if JSB_WITH_NODE
+        forget_module_via_node(this, p_module_id);
+#else
+        jsb_unused(p_module_id);
+#endif
+    }
 
-        JavaScriptModule* resolved_module = module_cache_.find(p_module_id);
-        if (resolved_module && !resolved_module->is_reloading())
-        {
-            // 之前加载失败过的模块，不能当"已经加载好"交出去
-            if (resolved_module->rethrow_load_failure(isolate_))
-            {
-                return nullptr;
-            }
-            return resolved_module;
-        }
+    bool Environment::list_required_children(const String& p_module_id, Vector<String>& r_files)
+    {
+#if JSB_WITH_NODE
+        return list_module_children_via_node(this, p_module_id, r_files);
+#else
+        jsb_unused(p_module_id);
+        jsb_unused(r_files);
+        return false;
+#endif
+    }
 
-        v8::Isolate* isolate = this->isolate_;
+    bool Environment::require_module(const String& p_specifier, v8::Local<v8::Value>& r_exports)
+    {
+        check_internal_state();
+        jsb_check(!p_specifier.is_empty());
+
+#if JSB_WITH_NODE
+        return require_module_via_node(this, p_specifier, r_exports);
+#else
+        // 浏览器构建里没有 Node，也没有第二套模块执行器
+        impl::Helper::throw_error(isolate_, jsb_format("reading a module needs the Node module loader, which this build does not have (tried '%s')", p_specifier));
+        return false;
+#endif
+    }
+
+    Error Environment::load(const String& p_name, LoadedScript** r_script)
+    {
+        JSB_BENCHMARK_SCOPE(JSRealm, load);
+        check_internal_state();
+
+        v8::Isolate* isolate = get_isolate();
+        v8::Isolate::Scope isolate_scope(isolate);
+        v8::HandleScope handle_scope(isolate);
         v8::Local<v8::Context> context = context_.Get(isolate);
+        v8::Context::Scope context_scope(context);
 
-        jsb_check(isolate->GetCurrentContext().IsEmpty() || context == context_.Get(isolate));
-        // find loader with the module id
-        if (find_module_loader(p_module_id) != nullptr)
+        const impl::TryCatch try_catch_run(isolate);
+
+        const StringName requested_id(p_name);
+
+        // 已经读过的直接拿 id 去 require（Node 的缓存会当场把导出交回来），没读过的先问一次“这个说明符是哪个文件”：
+        // 模块 id 一律用资源路径，同一个文件不管从哪边引都落到同一条记录、同一个实例上
+        ModuleSourceLocation location;
+#if JSB_WITH_NODE
+        if (find_script_module(requested_id) == nullptr)
         {
-            jsb_checkf(!resolved_module, "module loader does not support reloading");
-            JavaScriptModule& module = module_cache_.insert(isolate, context, p_module_id, false, false);
+            location = resolve_module_source(this, p_name, String());
+        }
+#endif
 
-            //NOTE the loader should throw error if failed
-            v8::Local<v8::Value> exports;
-            if (!load_engine_module(p_module_id, exports))
-            {
-                return nullptr;
-            }
-            module.exports.Reset(isolate, exports);
+        const StringName module_id = location.found() ? StringName(location.path) : requested_id;
 
-            module.on_load(isolate, context);
-            return &module;
+        LoadedScript* reloading = find_script_module(module_id);
+        const bool is_reloading = reloading != nullptr && reloading->is_reloading();
+        if (is_reloading)
+        {
+            // 文件改了：先让 Node 把它忘掉，下面这次 require 才会重新读、重新执行
+            forget_module(module_id);
         }
 
-        // try resolve the module id
-        String normalized_id;
-        const bool is_relative_module_id = p_module_id.begins_with("./") || p_module_id.begins_with("../");
-        if (is_relative_module_id)
+        v8::Local<v8::Value> exports;
+        if (!require_module(module_id, exports))
         {
-            const String combined_id = internal::PathUtil::combine(internal::PathUtil::dirname(p_parent_id), p_module_id);
-            if (internal::PathUtil::extract(combined_id, normalized_id) != OK || normalized_id.is_empty())
-            {
-                jsb_throw(isolate, "bad path");
-                return nullptr;
-            }
-        }
-        else
-        {
-            normalized_id = p_module_id;
+            // 异常是模块里原样抛出来的，这里报出来；调用方只拿到一个失败码
+            JSB_LOG(Warning, "something went wrong on loading '%s'\n%s", module_id, BridgeHelper::get_exception(try_catch_run));
+            if (r_script) *r_script = nullptr;
+            return ERR_COMPILATION_FAILED;
         }
 
-        // init source module
-        // 说明符怎么找成文件（相对路径、node_modules、package.json、搜索路径）全部在加载钩子那边判，
-        // 这里只递引用方和说明符
-        ModuleSourceInfo source_info;
-        IModuleResolver* resolver = this->find_module_resolver(this, p_parent_id, normalized_id, source_info);
-
-        if (resolver)
+        // 依赖是在 require 的过程中读的，它们也会往这张表里加东西，所以记录到这一步才取
+        LoadedScript* record = find_script_module(module_id);
+        const bool is_new = record == nullptr;
+        if (is_new)
         {
-            const StringName module_id = source_info.source_filepath;
+            record = &script_modules_[module_id];
+            record->id = module_id;
+            record->source_info.source_filepath = location.path;
+            record->source_info.format = location.format;
+            record->source_info.package_filepath = location.package_json;
+        }
+        if (is_reloading)
+        {
+            record->mark_as_reloaded();
+        }
+        record->note_source_state();
 
-            // check again with the resolved module_id
-            resolved_module = module_cache_.find(module_id);
-
-            // 之前求值失败、或还卡在顶层 await 的模块，不能当“已经加载好”交出去
-            if (resolved_module && !resolved_module->is_reloading() && resolved_module->rethrow_load_failure(isolate))
+        if (is_new || is_reloading)
+        {
+            if (!record->source_info.source_filepath.is_empty())
             {
-                return nullptr;
+                get_source_map_cache().invalidate(record->source_info.source_filepath);
             }
 
-            v8::Local<v8::Object> module_obj;
-
-            // supported module properties: id, filename, cache, loaded, exports, children
-            if (resolved_module)
+            if (record->is_script_module())
             {
-                if (resolved_module->is_reloading())
+                const impl::TryCatch try_catch_parse(isolate);
+                ScriptClassInfo::_parse_script_class(isolate, context, *record, exports);
+                if (try_catch_parse.has_caught())
                 {
-                    jsb_check(resolved_module->id == module_id);
-                    jsb_check(resolved_module->source_info.source_filepath == source_info.source_filepath);
-
-                    JSB_LOG(VeryVerbose, "reload module %s", module_id);
-                    resolved_module->mark_as_reloaded();
-                    if (!resolver->load(this, source_info.source_filepath, *resolved_module, p_defer_esm_evaluation))
-                    {
-                        return nullptr;
-                    }
-
-                    const impl::TryCatch try_catch_run(isolate);
-                    v8::HandleScope parse_scope(isolate);
-                    ScriptClassInfo::_parse_script_class(isolate, context, *resolved_module);
-                    if (try_catch_run.has_caught())
-                    {
-                        JSB_LOG(Error, "something wrong when parsing '%s'\n%s", module_id, BridgeHelper::get_exception(try_catch_run));
-                    }
-                }
-
-                module_obj = resolved_module->module.Get(isolate);
-            }
-            else
-            {
-                JSB_LOG(Verbose, "instantiating module %s", module_id);
-                JavaScriptModule& module = module_cache_.insert(isolate, context, module_id, true, false);
-                v8::Local<v8::Object> exports_obj = v8::Object::New(isolate);
-
-                // init the new module obj
-                module_obj = module.module.Get(isolate);
-                module_obj->Set(context, jsb_name(this, children), v8::Array::New(isolate)).Check();
-                module_obj->Set(context, jsb_name(this, exports), exports_obj).Check();
-                module.source_info = source_info;
-                module.exports.Reset(isolate, exports_obj);
-
-                //NOTE the resolver should throw error if failed
-                //NOTE module.filename should be set in `resolve.load`
-                if (!resolver->load(this, source_info.source_filepath, module, p_defer_esm_evaluation))
-                {
-                    return nullptr;
-                }
-
-                module.on_load(isolate, context);
-                const impl::TryCatch try_catch_run(isolate);
-                {
-                    v8::HandleScope parse_scope(isolate);
-                    ScriptClassInfo::_parse_script_class(isolate, context, module);
-                }
-                if (try_catch_run.has_caught())
-                {
-                    JSB_LOG(Error, "something wrong when parsing '%s'\n%s", module_id, BridgeHelper::get_exception(try_catch_run));
-                }
-
-                resolved_module = &module;
-            }
-
-            // build the module tree
-            if (!p_parent_id.is_empty())
-            {
-                if (const JavaScriptModule* parent_ptr = module_cache_.find(p_parent_id))
-                {
-                    const v8::Local<v8::Object> parent_module = parent_ptr->module.Get(isolate);
-                    if (v8::Local<v8::Value> temp; parent_module->Get(context, jsb_name(this, children)).ToLocal(&temp) && temp->IsArray())
-                    {
-                        const v8::Local<v8::Array> children = temp.As<v8::Array>();
-                        const uint32_t children_num = children->Length();
-                        children->Set(context, children_num, module_obj).Check();
-                    }
-                    else
-                    {
-                        JSB_LOG(Error, "can not access children on '%s'", p_parent_id);
-                    }
-                }
-                else
-                {
-                    JSB_LOG(Warning, "parent module not found with the name '%s'", p_parent_id);
+                    JSB_LOG(Error, "something wrong when parsing '%s'\n%s", module_id, BridgeHelper::get_exception(try_catch_parse));
                 }
             }
-
-            return resolved_module;
         }
 
-        impl::Helper::throw_error(isolate, jsb_format("unknown module: %s", normalized_id));
-        return nullptr;
+        if (r_script) *r_script = record;
+        return OK;
     }
 
     NativeObjectID Environment::crossbind(Object* p_this, ScriptClassID p_class_id, const Variant** p_args, int p_argcount)
@@ -1443,36 +1362,34 @@ namespace jsb
         return !r_exports.IsEmpty();
     }
 
-    const JavaScriptModule* Environment::typeloader_module()
+    v8::Local<v8::Value> Environment::typeloader_exports()
     {
-        if (const JavaScriptModule* cached = module_cache_.find(typeloader_module_id_))
+        if (!typeloader_exports_.IsEmpty())
         {
-            return cached;
+            return typeloader_exports_.Get(isolate_);
         }
-        const JavaScriptModule* loaded = _load_module(String(), jsb_string_name(godot_typeloader));
-        if (loaded == nullptr)
+
+        v8::Local<v8::Value> exports;
+        if (!require_module(jsb_string_name(godot_typeloader), exports) || exports.IsEmpty() || !exports->IsObject())
         {
-            return nullptr;
-        }
-        typeloader_module_id_ = loaded->id;
-        return loaded;
+            return v8::Local<v8::Value>();
+        }        typeloader_exports_.Reset(isolate_, exports);
+        return typeloader_exports_.Get(isolate_);
     }
 
     void Environment::_execute_class_post_bind(const StringName& p_class_name, const v8::Local<v8::Function>& p_class)
     {
-        // `godot.typeloader` 是个内嵌模块，不能直接拿说明符查缓存（地址对不上），走 typeloader_module()
-        const JavaScriptModule* typeloader = typeloader_module();
-        if (typeloader == nullptr)
+        // `godot.typeloader` 是个内嵌模块，说明符跟它解析出来的地址对不上，取过一次就记下来
+        const v8::Local<v8::Value> typeloader = typeloader_exports();
+        if (typeloader.IsEmpty())
         {
             // 内嵌运行期没跑起来（没编进 Node 的构建，或者载入失败）才会走到这里。
             // 那种环境只要脚本自己的导出，类型加载回调本来也用不上。
             JSB_LOG(Verbose, "godot.typeloader is not loaded, skip the post-bind callback of %s", p_class_name);
             return;
         }
-        const v8::Local<v8::Value> typeloader_exports = typeloader->exports.Get(this->get_isolate());
-        jsb_check(!typeloader_exports.IsEmpty() && typeloader_exports->IsObject());
         const v8::Local<v8::Context> context = context_.Get(isolate_);
-        const v8::Local<v8::Value> post_bind_val = typeloader_exports.As<v8::Object>()->Get(context, jsb_name(this, godot_postbind)).ToLocalChecked();
+        const v8::Local<v8::Value> post_bind_val = typeloader.As<v8::Object>()->Get(context, jsb_name(this, godot_postbind)).ToLocalChecked();
         jsb_check(!post_bind_val.IsEmpty() && post_bind_val->IsFunction());
         const v8::Local<v8::Function> post_bind = post_bind_val.As<v8::Function>();
         v8::Local<v8::Value> argv[] = { this->get_string_value(p_class_name), p_class };
@@ -1496,55 +1413,6 @@ namespace jsb
         }
 
         deferred_class_post_binds_.clear();
-    }
-
-    v8::Local<v8::Function> Environment::_new_require_func(const String& p_module_id, bool p_expose_main)
-    {
-        const v8::Local<v8::Context> context = context_.Get(isolate_);
-        const v8::Local<v8::String> module_id = impl::Helper::new_string(isolate_, p_module_id);
-        const v8::Local<v8::Function> require = JSB_NEW_FUNCTION(context, Builtins::_require, /* magic: module_id */ module_id);
-        if (p_expose_main)
-        {
-            if (v8::Local<v8::Object> main_module; _get_main_module(&main_module))
-            {
-                require->Set(context, jsb_name(this, main), main_module).Check();
-            }
-            else
-            {
-                JSB_LOG(Log, "%s: require.main is not set due to main module not available", p_module_id);
-                require->Set(context, jsb_name(this, main), v8::Undefined(isolate_)).Check();
-            }
-        }
-        require->Set(context, jsb_name(this, cache), module_cache_.get_cache(isolate_)).Check();
-        return require;
-    }
-
-
-    Error Environment::load(const String& p_name, JavaScriptModule** r_module)
-    {
-        JSB_BENCHMARK_SCOPE(JSRealm, load);
-        this->check_internal_state();
-
-        v8::Isolate* isolate = get_isolate();
-        v8::Isolate::Scope isolate_scope(isolate);
-        v8::HandleScope handle_scope(isolate);
-        v8::Local<v8::Context> context = context_.Get(isolate);
-        v8::Context::Scope context_scope(context);
-
-        const impl::TryCatch try_catch_run(isolate);
-        JavaScriptModule* module = _load_module("", p_name);
-        if (r_module)
-        {
-            *r_module = module;
-        }
-
-        // no exception should be thrown if module loaded successfully
-        if (try_catch_run.has_caught())
-        {
-            JSB_LOG(Warning, "something went wrong on loading '%s'\n%s", p_name, BridgeHelper::get_exception(try_catch_run));
-            return ERR_COMPILATION_FAILED;
-        }
-        return OK;
     }
 
     NativeClassInfoPtr Environment::expose_class(const StringName& p_type_name, NativeClassID* r_class_id)
@@ -1646,19 +1514,6 @@ namespace jsb
             return JSValueMove();
         }
         return JSValueMove(shared_from_this(), rval);
-    }
-
-    bool Environment::_get_main_module(v8::Local<v8::Object>* r_main_module) const
-    {
-        if (const JavaScriptModule* cmain_module = module_cache_.get_main())
-        {
-            if (r_main_module)
-            {
-                *r_main_module = cmain_module->module.Get(get_isolate());
-            }
-            return true;
-        }
-        return false;
     }
 
     bool Environment::validate_script(const String &p_path)
@@ -2171,16 +2026,6 @@ namespace jsb
 
             it->add_async_call(AsyncCall::TYPE_GC_REQUEST, nullptr);
         }
-    }
-
-    AsyncModuleManager& Environment::get_async_module_manager()
-    {
-        check_internal_state();
-        if (!async_module_manager_)
-        {
-            async_module_manager_ = memnew(AsyncModuleManager);
-        }
-        return *async_module_manager_;
     }
 
 }

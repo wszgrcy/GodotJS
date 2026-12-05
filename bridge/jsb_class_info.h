@@ -232,7 +232,13 @@ namespace jsb
 
         static void instantiate(Environment* p_env, const StringName& p_module_id, const v8::Local<v8::Object>& p_self);
 
-        static bool _parse_script_class(v8::Isolate* isolate, const v8::Local<v8::Context>& p_context, JavaScriptModule& p_module);
+        /**
+         * 把模块的默认导出登记成 Godot 脚本类（不是脚本类的模块直接返回 false）。
+         *
+         * @param p_script 模块记录：id、源文件，以及上一次登记出来的脚本类 id（热重载接着用同一个）
+         * @param p_exports Node 的加载器交回来的导出对象
+         */
+        static bool _parse_script_class(v8::Isolate* isolate, const v8::Local<v8::Context>& p_context, LoadedScript& p_script, const v8::Local<v8::Value>& p_exports);
 
     };
 

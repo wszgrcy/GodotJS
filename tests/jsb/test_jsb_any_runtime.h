@@ -467,7 +467,7 @@ console.assert(!gd.is_instance_valid(inst));
         CHECK(err == OK);
     }
 
-    TEST_CASE("[jsb] load stub module")
+    TEST_CASE("[jsb] load module")
     {
         GodotJSScriptLanguageIniter initer;
 
@@ -475,22 +475,15 @@ console.assert(!gd.is_instance_valid(inst));
         CHECK(env->load("__DOES_NOT_EXIST__") != OK);
         {
             JSB_TESTS_EXECUTION_SCOPE(GodotJSScriptLanguage::get_singleton()->get_environment().get());
-            JavaScriptModule& module = env->get_module_cache().insert(env->get_isolate(), env->get_context(), "test_load_module", true, true);
-            JavaScriptModule* res;
-            CHECK(env->load("test_load_module", &res) == OK);
-            CHECK(res == &module);
-        }
-    }
-
-    TEST_CASE("[jsb] load module")
-    {
-        GodotJSScriptLanguageIniter initer;
-
-        std::shared_ptr<jsb::Environment> env = GodotJSScriptLanguage::get_singleton()->get_environment();
-        // CHECK(env->load("jsb.core") == OK);
-        {
-            JSB_TESTS_EXECUTION_SCOPE(GodotJSScriptLanguage::get_singleton()->get_environment().get());
             CHECK(env->load("jslibs/empty") == OK);
+
+            // 同一个模块读两次拿到的是同一条记录：模块只跑一份，缓存归 Node 的 require 管
+            jsb::LoadedScript* first = nullptr;
+            jsb::LoadedScript* second = nullptr;
+            CHECK(env->load("jslibs/empty", &first) == OK);
+            CHECK(env->load("jslibs/empty", &second) == OK);
+            CHECK(first != nullptr);
+            CHECK(first == second);
         }
     }
 

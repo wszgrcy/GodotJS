@@ -18,42 +18,46 @@ namespace jsb
         };
     }
 
+    /**
+     * 一个说明符落到哪份文件、按哪种模块格式读。
+     *
+     * 「说明符是哪个文件、是什么格式」由 Node 的加载钩子判（见 bridge/jsb_node_module_hooks.cpp 里的
+     * `jsb.node.module.find`），这里只是把结果递给要用它的地方（脚本类登记、导出打包）。
+     */
     struct ModuleSourceInfo
     {
-        // source file path (also used as the moduleid in module_cache)
+        /**
+         * 命中的文件，一律是资源路径（`res://` / `user://` 开头，内嵌模块是 `preset://`）。
+         * 它同时就是模块 id：同一个文件不管从哪边引都必须是同一个 id。
+         */
         String source_filepath;
 
-        // 文件按哪种模块格式读，见 `IModuleResolver::get_source_info`
+        // Node 判出来的模块格式，为空表示还没判过（比如只给了模块名就来要求热重载）
         String format;
 
-        // [optional] filepath of package.json which the source file is indirectly resolved from
+        // [optional] 管这个文件的 package.json（说明符是从包里解析出来时才有）
         String package_filepath;
     };
 
-    struct JavaScriptModule
+    /**
+     * 一个模块在 Godot 这边的记录：模块 id、它在磁盘上是哪个文件、它的默认导出登记成了哪个脚本类。
+     *
+     * 模块实例与导出对象都存在 Node 的加载器里（`require.cache`），这里不另存一份；
+     * 表里只留「Godot 自己才需要知道的事」：脚本类的归属、热重载要比对的文件新旧。
+     * 同一份文件不管从哪边引，模块 id 都是它的资源路径，所以这张表不会跟 Node 的缓存对不上号。
+     */
+    struct LoadedScript
     {
         StringName id;
 
-        // asset path
+        // 源文件与格式，见 `ModuleSourceInfo`
         ModuleSourceInfo source_info;
 
-        v8::Global<v8::Object> module;
-        v8::Global<v8::Value> exports;
-
-        // the default class exported in this JS module
+        // 默认导出登记成的 Godot 脚本类，没登记过就是空
         ScriptClassID script_class_id;
 
-        // 读源码、编译、求值任一步失败过。没有这个标记，下一次加载会把缓存里那个空壳
-        // 当“加载成功”交出去。
-        bool load_failed = false;
-
-        // 上次失败时抛出的那个异常，留着是为了同一个模块再加载一次还能报出原来的错，
-        // 而不是只给一句“之前失败过”。
-        v8::Global<v8::Value> load_error;
-
-        // 上一次加载失败过，就继续按失败处理：把异常挂到 isolate 上并返回 true，
-        // 调用方据此不能把这个模块当“加载成功”交出去。
-        bool rethrow_load_failure(v8::Isolate* p_isolate) const;
+        /// 这份模块的默认导出要不要按 Godot 脚本类去解析（工程自己的脚本算，装在 node_modules 里的包不算）
+        bool is_script_module() const;
 
 #if JSB_SUPPORT_RELOAD && defined(TOOLS_ENABLED)
         bool reload_requested = false;
@@ -62,72 +66,23 @@ namespace jsb
 
         jsb_force_inline bool is_reloading() const { return reload_requested; }
 
-        // can't reload modules if it's time_modified is unknown or non-file modules
+        // 没读到文件时间戳的（内嵌模块、外部源）没得比对，也就重载不了
         bool is_reloadable() const { return time_modified != 0 && !source_info.source_filepath.is_empty(); }
+
+        /// 文件跟上次加载时比是不是变了；变了就把新时间戳记下来并返回 true
+        bool mark_as_reloading();
+
+        void mark_as_reloaded() { reload_requested = false; }
+
+        /// 记下文件当前的时间戳与内容摘要，热重载下次就拿这两个值比对
+        void note_source_state();
 #else
         jsb_force_inline constexpr bool is_reloading() const { return false; }
         jsb_force_inline constexpr bool is_reloadable() const { return false; }
+        jsb_force_inline constexpr bool mark_as_reloading() { return false; }
+        jsb_force_inline constexpr void mark_as_reloaded() {}
+        jsb_force_inline constexpr void note_source_state() {}
 #endif
-
-        void on_load(v8::Isolate* isolate, const v8::Local<v8::Context>& context);
-        bool mark_as_reloading();
-        void mark_as_reloaded();
-
-    };
-
-    struct JavaScriptModuleCache
-    {
-    private:
-        friend class Environment;
-
-        StringName main_;
-        HashMap<StringName, JavaScriptModule*> modules_;
-        v8::Global<v8::Object> cache_object_;
-
-    public:
-        void init(v8::Isolate* isolate, const v8::Local<v8::Object>& cache_obj)
-        {
-            cache_object_.Reset(isolate, cache_obj);
-        }
-
-        void deinit()
-        {
-            cache_object_.Reset();
-            for (const KeyValue<StringName, JavaScriptModule*>& it : modules_)
-            {
-                memdelete(it.value);
-            }
-            modules_.clear();
-        }
-
-        jsb_force_inline ~JavaScriptModuleCache()
-        {
-            jsb_check(cache_object_.IsEmpty());
-            jsb_check(modules_.is_empty());
-        }
-
-        jsb_force_inline JavaScriptModule* find(const StringName& p_name) const
-        {
-            JavaScriptModule* const * it = modules_.getptr(p_name);
-            return it ? *it : nullptr;
-        }
-
-        jsb_force_inline JavaScriptModule* get_main() const
-        {
-            return find(main_);
-        }
-
-        jsb_force_inline bool is_main(const StringName& p_name) const
-        {
-            return p_name == main_;
-        }
-
-        jsb_force_inline v8::Local<v8::Object> get_cache(v8::Isolate* isolate) const
-        {
-            return cache_object_.Get(isolate);
-        }
-
-        JavaScriptModule& insert(v8::Isolate* isolate, const v8::Local<v8::Context>& context, const StringName& p_name, bool p_main_candidate, bool p_init_loaded);
     };
 
 }

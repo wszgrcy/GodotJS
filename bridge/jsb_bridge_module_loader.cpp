@@ -454,61 +454,6 @@ namespace jsb
             info.GetReturnValue().Set(JSB_NEW_FUNCTION(context, ObjectReflectBindingUtil::_godot_object_signal_get, signal_name_js));
         }
 
-        void _find_module(const v8::FunctionCallbackInfo<v8::Value>& info)
-        {
-            v8::Isolate* isolate = info.GetIsolate();
-            v8::HandleScope handle_scope(isolate);
-            v8::Local<v8::Context> context = isolate->GetCurrentContext();
-            if (info.Length() != 1 || !info[0]->IsString())
-            {
-                jsb_throw(isolate, "bad param");
-                return;
-            }
-
-            const String module_id = impl::Helper::to_string(isolate, info[0]);
-            if (module_id.is_empty())
-            {
-                jsb_throw(isolate, "bad module_id");
-                return;
-            }
-            Environment* env = Environment::wrap(context);
-            const StringName module_id_sn = module_id;
-            if (JavaScriptModule* module = env->get_module_cache().find(module_id_sn))
-            {
-                info.GetReturnValue().Set(module->module);
-            }
-        }
-
-        void _add_module(const v8::FunctionCallbackInfo<v8::Value>& info)
-        {
-            v8::Isolate* isolate = info.GetIsolate();
-            v8::HandleScope handle_scope(isolate);
-            v8::Local<v8::Context> context = isolate->GetCurrentContext();
-            if (info.Length() != 2 || !info[0]->IsString() || !info[1]->IsObject())
-            {
-                jsb_throw(isolate, "bad param");
-                return;
-            }
-
-            const String module_id = impl::Helper::to_string(isolate, info[0]);
-            if (module_id.is_empty())
-            {
-                jsb_throw(isolate, "bad module_id");
-                return;
-            }
-            v8::Local<v8::Object> target = info[1].As<v8::Object>();
-            Environment* env = Environment::wrap(context);
-            const StringName module_id_sn = module_id;
-            if (env->get_module_cache().find(module_id_sn))
-            {
-                jsb_throw(isolate, "can not overwrite an existing module");
-                return;
-            }
-            JavaScriptModule& module = env->get_module_cache().insert(isolate, context, module_id_sn, false, true);
-            module.exports.Reset(isolate, target);
-            info.GetReturnValue().Set(module.module);
-        }
-
         // function add_script_signal(prototype: GObject, name: string): void
         void _add_script_signal(const v8::FunctionCallbackInfo<v8::Value>& info)
         {
@@ -588,17 +533,12 @@ namespace jsb
             jsb_obj->Set(context, impl::Helper::new_string_ascii(isolate, "impl"), impl::Helper::new_string(isolate, JSB_IMPL_VERSION_STRING)).Check();
             jsb_obj->Set(context, impl::Helper::new_string_ascii(isolate, "callable"), JSB_NEW_FUNCTION(context, _new_callable, {})).Check();
             jsb_obj->Set(context, impl::Helper::new_string_ascii(isolate, "to_array_buffer"), JSB_NEW_FUNCTION(context, _to_array_buffer, {})).Check();
-            jsb_obj->Set(context, impl::Helper::new_string_ascii(isolate, "set_async_module_loader"), JSB_NEW_FUNCTION(context, AsyncModuleManager::_set_async_module_loader, {})).Check();
-            jsb_obj->Set(context, impl::Helper::new_string_ascii(isolate, "$import"), JSB_NEW_FUNCTION(context, AsyncModuleManager::_import, {})).Check();
 
             // jsb.internal
             {
                 v8::Local<v8::Object> internal_obj = v8::Object::New(isolate);
 
                 jsb_obj->Set(context, impl::Helper::new_string_ascii(isolate, "internal"), internal_obj).Check();
-
-                internal_obj->Set(context, impl::Helper::new_string_ascii(isolate, "find_module"), JSB_NEW_FUNCTION(context, _find_module, {})).Check();
-                internal_obj->Set(context, impl::Helper::new_string_ascii(isolate, "add_module"), JSB_NEW_FUNCTION(context, _add_module, {})).Check();
 
                 internal_obj->Set(context, impl::Helper::new_string_ascii(isolate, "add_script_signal"), JSB_NEW_FUNCTION(context, _add_script_signal, {})).Check();
                 internal_obj->Set(context, impl::Helper::new_string_ascii(isolate, "add_script_property"), JSB_NEW_FUNCTION(context, _add_script_property, {})).Check();

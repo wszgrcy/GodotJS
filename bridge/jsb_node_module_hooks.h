@@ -11,13 +11,6 @@ namespace jsb
      * 这些条目 —— 它们不是文件，导出资源时不该当文件打包。
      */
     bool is_embedded_module_name(const String& p_name);
-}
-
-#if JSB_WITH_NODE
-
-namespace jsb
-{
-    class Environment;
 
     /** 说明符解析的结果：文件在哪、是什么模块格式 */
     struct ModuleSourceLocation
@@ -35,6 +28,13 @@ namespace jsb
 
         bool found() const { return !path.is_empty(); }
     };
+}
+
+#if JSB_WITH_NODE
+
+namespace jsb
+{
+    class Environment;
 
     // 给 Node 的模块加载器装上 res:// / user:// 的加载钩子。
     //

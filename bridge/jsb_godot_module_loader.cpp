@@ -142,17 +142,16 @@ namespace jsb
     {
         if (!loader_.IsEmpty()) return loader_.Get(p_env->get_isolate());
         const v8::Local<v8::Context> context = p_env->get_context();
-        // `godot.typeloader` 是个内嵌模块，走 Environment 里那份带缓存的查询（见 typeloader_module()）
-        const JavaScriptModule* typeloader = p_env->typeloader_module();
-        if (typeloader == nullptr)
+        // `godot.typeloader` 是个内嵌模块，说明符跟它解析出来的地址对不上，走 Environment 里那份带缓存的查询
+        const v8::Local<v8::Value> typeloader_exports = p_env->typeloader_exports();
+        if (typeloader_exports.IsEmpty() || !typeloader_exports->IsObject())
         {
             // 内嵌运行期没跑起来（没编进 Node，或者那几份内嵌模块载入失败）才会走到这里。
             // 没有这份代理就一个类都给不出去，报错交回调用方，不能当成已经拿到代理。
             impl::Helper::throw_error(p_env->get_isolate(), "godot.typeloader is not loaded, no godot class can be resolved");
             return {};
         }
-        const v8::Local<v8::Value> typeloader_exports = typeloader->exports.Get(p_env->get_isolate());
-        jsb_check(!typeloader_exports.IsEmpty() && typeloader_exports->IsObject());
+
         // not using string cache, as it's run only once
         const v8::Local<v8::Value> proxy_func_val = typeloader_exports.As<v8::Object>()->Get(context, impl::Helper::new_string_ascii(p_env->get_isolate(), "_mod_proxy_")).ToLocalChecked();
         jsb_check(!proxy_func_val.IsEmpty() && proxy_func_val->IsFunction());
