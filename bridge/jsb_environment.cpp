@@ -245,7 +245,7 @@ namespace jsb
             }
 
             const v8::Local<v8::Promise> promise = message.GetPromise();
-#if JSB_WITH_V8
+#if JSB_WITH_NODE
             // V8 15.x no longer exposes the isolate through a promise, and the callback signature
             // is fixed by V8, so read the isolate that V8 has currently entered.
             v8::Isolate* isolate = v8::Isolate::GetCurrent();

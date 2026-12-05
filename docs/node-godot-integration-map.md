@@ -23,20 +23,19 @@
 | # | 维度 | 数量 | 是什么 | 怎么核对（在 `GodotJS/` 目录下执行） |
 |---|---|---|---|---|
 | 1 | Node 版本 | 1 | 写死的 Node 版本 `26.13.1`（`SCsub:134`），Node 包目录名必须与它一致 | `grep -n 'node_version = ' SCsub` |
-| 2 | `JSB_WITH_NODE` 条件编译处 | 15 | 代码里所有「有 Node 才编译」的分支 | `grep -rnE "^[[:space:]]*#[[:space:]]*(if\|elif).*JSB_WITH_NODE" --include=*.cpp --include=*.h bridge compat impl internal tests weaver weaver-editor jsb.config.h \| wc -l` |
-| 3 | `JSB_WITH_V8` 条件编译处 | 26 | 「用 V8 而不是浏览器 JS 运行时」的分支；其中 10 处是和 `JSB_NATIVE_ESM` 一起写的组合判断（两个数里都算了一次） | `grep -rnE "^[[:space:]]*#[[:space:]]*(if\|elif).*JSB_WITH_V8" --include=*.cpp --include=*.h bridge compat impl internal tests weaver weaver-editor jsb.config.h \| wc -l` |
-| 4 | `node::` C++ API 使用 | 36 行 / 20 个不同名字 | 全部集中在 `impl/node/jsb_node.cpp`、`.h`，是模块唯一直接调用 Node C++ 接口的地方 | `grep -rn "node::" --include=*.cpp --include=*.h impl internal bridge weaver weaver-editor \| wc -l` |
-| 5 | `uv_*` libuv 符号 | 11 行 / 5 个符号 | `uv_loop_t`、`uv_default_loop`、`uv_loop_init`、`uv_loop_close`、`uv_run` | `grep -rhoE "uv_[a-z_]+" --include=*.cpp --include=*.h impl internal bridge weaver weaver-editor \| sort \| uniq -c` |
-| 6 | `impl::Node::` 调用点 | 8 处（另有同命名空间内的 2 处） | Node 包装层的对外入口被谁调用：`bridge/jsb_environment.cpp` ×7、`bridge/jsb_node_module_resolver.cpp` ×1。`impl/v8/jsb_v8_global_init.h:21`、`:28` 那两处写在 `impl` 命名空间里，所以是 `Node::initialize()` / `Node::platform()` 没有前缀 | `grep -rn "impl::Node::" --include=*.cpp --include=*.h bridge internal weaver weaver-editor \| wc -l` |
-| 7 | 直接读写 Node 的源文件 | 6 个 | `impl/node/jsb_node.h`、`impl/node/jsb_node.cpp`、`bridge/jsb_environment.h`、`bridge/jsb_environment.cpp`、`bridge/jsb_node_module_resolver.cpp`、`impl/v8/jsb_v8_global_init.h`。改 Node 交互只需要看这 6 个文件 | `grep -rl "JSB_WITH_NODE\|impl::Node::\|node/env.h" --include=*.cpp --include=*.h bridge impl internal weaver weaver-editor` |
-| 8 | Node 内置模块白名单 | 44 项 | `bridge/jsb_node_module_resolver.cpp:23` 的 `kBuiltins` 数组：允许 `require("fs")` 这类裸名字命中 Node 的内置模块 | `sed -n '/kBuiltins\[\]/,/};/p' bridge/jsb_node_module_resolver.cpp \| grep -oE '"[a-z_0-9]+"' \| wc -l` |
-| 9 | 业务代码显式用到的 `node:` 模块 | 6 个 | `node:fs`、`node:path`、`node:http`、`node:url`、`node:child_process`、`node:worker_threads`（只在测试脚本和构建脚本里） | `grep -rhoE "['\"]node:[a-z_]+" --include=*.ts --include=*.mts --include=*.js --include=*.mjs --exclude-dir=node_modules --exclude-dir=node --exclude-dir=out . \| sort -u` |
-| 10 | 新增设置 | 12 条项目级 + 8 条编辑器 | `internal/jsb_settings.cpp`：12 条 `kRt*`（8 条运行期 + 4 条导出期，都用 `_GLOBAL_DEF`），8 条 `kEd*`（用 `_EDITOR_DEF`）；调试器端口在两边各一份（运行期 9229 / 编辑器 9230） | `grep -c "static constexpr char kRt" internal/jsb_settings.cpp`；`grep -c "static constexpr char kEd" internal/jsb_settings.cpp` |
-| 11 | 平台差异开关 | 2 组 | `JSB_WITH_NODE`（桌面/移动）、`JSB_WITH_WEB`（浏览器导出）。调试口不算开关，Node 自带 | `grep -n "JSB_WITH_NODE\|JSB_WITH_WEB" SCsub` |
-| 12 | Node 包内 C++ 单测 | 7 个文件 / 54 个 TEST_CASE | `tests/jsb/`：`test_jsb_esm_runtime.h` 24、`test_jsb_script_class_name.h` 13、`test_jsb_any_runtime.h` 14、`test_jsb_sarray.h` 3。这些用例拿到的 Environment 就是真的 Node 环境 | `for f in tests/jsb/*.h; do printf "%s %s\n" "$f" "$(grep -c TEST_CASE $f)"; done` |
-| 13 | 集成测试脚本 | 22 个（`.ts`/`.js`） | `tests/project/tests/**`，由 `scripts/test/run-runtime-matrix.mts` 驱动，断言靠输出里的 sentinel 字符串 | `find tests/project/tests -name "*.ts" -o -name "*.js" \| grep -v node_modules \| wc -l` |
-| 14 | CI 运行期验收 | 3 个平台的编译 job | CI 只在 linux / macos / windows 三个 job 里跑 `[jsb]*` 单测（linux 跑两遍：普通构建 + ASan 构建） | `grep -rn "test-case=\"\[jsb\]\*\"" .github/workflows/*.yml` |
-| 15 | 运行时矩阵 | 2 种 | `.github/workflows/test_runtime_matrix.yml:14` = `[host-v8, web-browser]`，都由 `scripts/test/run-runtime-matrix.mts` 执行 | `grep -n "runtime:" .github/workflows/test_runtime_matrix.yml` |
+| 2 | `JSB_WITH_NODE` 条件编译处 | 39 | 代码里所有「链接了 Node 包才编译」的分支（原生 V8 绑定层与 Node 环境共用这一个开关，浏览器导出走 `JSB_WITH_WEB`） | `grep -rnE "^[[:space:]]*#[[:space:]]*(if\|elif).*JSB_WITH_NODE" --include=*.cpp --include=*.h bridge compat impl internal tests weaver weaver-editor jsb.config.h \| wc -l` |
+| 3 | `node::` C++ API 使用 | 36 行 / 20 个不同名字 | 全部集中在 `impl/node/jsb_node.cpp`、`.h`，是模块唯一直接调用 Node C++ 接口的地方 | `grep -rn "node::" --include=*.cpp --include=*.h impl internal bridge weaver weaver-editor \| wc -l` |
+| 4 | `uv_*` libuv 符号 | 11 行 / 5 个符号 | `uv_loop_t`、`uv_default_loop`、`uv_loop_init`、`uv_loop_close`、`uv_run` | `grep -rhoE "uv_[a-z_]+" --include=*.cpp --include=*.h impl internal bridge weaver weaver-editor \| sort \| uniq -c` |
+| 5 | `impl::Node::` 调用点 | 8 处（另有同命名空间内的 2 处） | Node 包装层的对外入口被谁调用：`bridge/jsb_environment.cpp` ×7、`bridge/jsb_node_module_resolver.cpp` ×1。`impl/v8/jsb_v8_global_init.h:21`、`:28` 那两处写在 `impl` 命名空间里，所以是 `Node::initialize()` / `Node::platform()` 没有前缀 | `grep -rn "impl::Node::" --include=*.cpp --include=*.h bridge internal weaver weaver-editor \| wc -l` |
+| 6 | 直接读写 Node 的源文件 | 6 个 | `impl/node/jsb_node.h`、`impl/node/jsb_node.cpp`、`bridge/jsb_environment.h`、`bridge/jsb_environment.cpp`、`bridge/jsb_node_module_resolver.cpp`、`impl/v8/jsb_v8_global_init.h`。改 Node 交互只需要看这 6 个文件 | `grep -rl "JSB_WITH_NODE\|impl::Node::\|node/env.h" --include=*.cpp --include=*.h bridge impl internal weaver weaver-editor` |
+| 7 | Node 内置模块白名单 | 44 项 | `bridge/jsb_node_module_resolver.cpp:23` 的 `kBuiltins` 数组：允许 `require("fs")` 这类裸名字命中 Node 的内置模块 | `sed -n '/kBuiltins\[\]/,/};/p' bridge/jsb_node_module_resolver.cpp \| grep -oE '"[a-z_0-9]+"' \| wc -l` |
+| 8 | 业务代码显式用到的 `node:` 模块 | 6 个 | `node:fs`、`node:path`、`node:http`、`node:url`、`node:child_process`、`node:worker_threads`（只在测试脚本和构建脚本里） | `grep -rhoE "['\"]node:[a-z_]+" --include=*.ts --include=*.mts --include=*.js --include=*.mjs --exclude-dir=node_modules --exclude-dir=node --exclude-dir=out . \| sort -u` |
+| 9 | 新增设置 | 12 条项目级 + 8 条编辑器 | `internal/jsb_settings.cpp`：12 条 `kRt*`（8 条运行期 + 4 条导出期，都用 `_GLOBAL_DEF`），8 条 `kEd*`（用 `_EDITOR_DEF`）；调试器端口在两边各一份（运行期 9229 / 编辑器 9230） | `grep -c "static constexpr char kRt" internal/jsb_settings.cpp`；`grep -c "static constexpr char kEd" internal/jsb_settings.cpp` |
+| 10 | 平台差异开关 | 2 组 | `JSB_WITH_NODE`（桌面/移动）、`JSB_WITH_WEB`（浏览器导出）。调试口不算开关，Node 自带 | `grep -n "JSB_WITH_NODE\|JSB_WITH_WEB" SCsub` |
+| 11 | Node 包内 C++ 单测 | 7 个文件 / 54 个 TEST_CASE | `tests/jsb/`：`test_jsb_esm_runtime.h` 24、`test_jsb_script_class_name.h` 13、`test_jsb_any_runtime.h` 14、`test_jsb_sarray.h` 3。这些用例拿到的 Environment 就是真的 Node 环境 | `for f in tests/jsb/*.h; do printf "%s %s\n" "$f" "$(grep -c TEST_CASE $f)"; done` |
+| 12 | 集成测试脚本 | 22 个（`.ts`/`.js`） | `tests/project/tests/**`，由 `scripts/test/run-runtime-matrix.mts` 驱动，断言靠输出里的 sentinel 字符串 | `find tests/project/tests -name "*.ts" -o -name "*.js" \| grep -v node_modules \| wc -l` |
+| 13 | CI 运行期验收 | 3 个平台的编译 job | CI 只在 linux / macos / windows 三个 job 里跑 `[jsb]*` 单测（linux 跑两遍：普通构建 + ASan 构建） | `grep -rn "test-case=\"\[jsb\]\*\"" .github/workflows/*.yml` |
+| 14 | 运行时矩阵 | 2 种 | `.github/workflows/test_runtime_matrix.yml:14` = `[host-v8, web-browser]`，都由 `scripts/test/run-runtime-matrix.mts` 执行 | `grep -n "runtime:" .github/workflows/test_runtime_matrix.yml` |
 
 ---
 
@@ -57,7 +56,7 @@
 | `SCsub:165` `node_archive_localizations` + `:178` `localize_archive_symbols()` + `:290` 使用点 | 把静态库里没加下划线前缀的 `dl*` 符号改名（当前只有 `libffi.a`，产物改名成 `.fixed`），避开与 Godot 冲突 | 同上 | 符号冲突 → 链接期重复定义 |
 | `SCsub:319` `download_node_bundle()`，`:331` 包名、`:332` URL、`:347` `tar --zstd` 解压 | 包不在 `node/` 里就下载。包名 `node_<版本>_<平台>.<架构>.tar.zst`，从 `deps_url`（`:44` = `github.com/wszgrcy/GodotJS-Dependencies/releases`）的 `download/node-<版本>/` 取。下载前会先在本地目录找现成的包：`GODOTJS_DEPS_DIR`，或者与仓库同级的 `GodotJS-Dependencies/dist`（`:48`-`:56`、`:66`） | 本地首次构建、CI | 没有外网 / 没有 zstd / 平台不在发布清单里 → 构建中止 |
 | `SCsub:362`、`:365`、`:371` | 检测并拒绝已经废弃的参数（`jsb_use_node` 之类），给出「该怎么改」的报错文案 | 同上 | — |
-| `SCsub:457`/`:461`/`:466`/`:472`/`:475` | 生成 `jsb.gen.h` 的开关：`JSB_WITH_V8`、`JSB_WITH_NODE`、`JSB_WITH_WEB`、`JSB_WITH_EDITOR_UTILITY_FUNCS`、`JSB_NATIVE_ESM` | 同上 | 宏漏配 → 编译期 `#error`（`impl/v8/jsb_v8_global_init.h:10`）或者运行期功能整块消失 |
+| `SCsub:456`/`:463`/`:469` | 生成 `jsb.gen.h` 的开关：`JSB_WITH_NODE`、`JSB_WITH_WEB`、`JSB_WITH_EDITOR_UTILITY_FUNCS` | 同上 | 宏漏配 → 编译期 `#error`（`impl/v8/jsb_v8_global_init.h:10`）或者运行期功能整块消失 |
 | `SCsub:491`、`:492` | scons 启动信息里打印用的 JS 运行时 | 同上 | — |
 | `SCsub:761` `use_cxx20_for_v8_headers()` + `:772` `-std=gnu++20` | 只在链接了 Node 包时把本模块的 C++ 标准提到 20（Godot 本体仍是 17）。原因是 Node 自带的 V8 头文件对 C++17 直接 `#error` | 同上 | 不加 → 编 V8 头文件时报 `#error` |
 | `SCsub:775`-`:786` | 加入 `node/include`、`node/include/node`；把 `config.gypi` 的宏塞进 `CPPDEFINES`（`:783`）；源码集只加 `impl/v8/*.cpp`（`:784`）和 `impl/node/*.cpp`（`:785`）并额外定义 `JSB_WITH_NODE=1`（`:786`） | 同上 | `impl/node/*.cpp` 漏加 → 链接期找不到 `jsb::impl::Node::` 符号 |
@@ -66,7 +65,7 @@
 | `SCsub:609`-`:656` `generate_method_code()` + `:802` `generate_code()` | 把上面那些内嵌源，以及给新项目铺的 `.d.ts`/`package.json`/`tsconfig.json`/`.gdignore` 模板编成 `get_source_rt()` / `get_source_ed()` 两张查表（后者只在带编辑器的构建里编） | 同上 | preset 生成失败 → 引擎里没有运行期内嵌源，脚本一行都跑不了 |
 | `SCsub:846`、`:853`、`:857`、`:859`、`:865` | `register_types.cpp` + `jsb_project_preset.gen.cpp` 是公共源文件（`:846`）；`tests=yes` 时编入 `tests/jsb_tests.cpp` 并定义 `TESTS_ENABLED`（`:853`）；`env.editor_build` 时才编 `weaver-editor/*.cpp`（`:857`、`:859`）；最后 `generate_jsb_gen_header()` 落地 `jsb.gen.h`（`:865`，函数体在 `:481`-`:522`） | 同上 | 编辑器源码集漏掉 → 没有插件、没有代码生成 |
 | `SCsub:496` | `JSB_WITH_EDITOR_UTILITY_FUNCS`：非 web 且 editor build 才开，注释直接写着 "Enables 'jsb.editor'" | 同上 | 关了 JS 侧拿不到 `jsb.editor.*` |
-| `jsb.gen.h`（由 `SCsub` 生成）、`jsb.config.h` | 最终落到头文件里的开关清单：`JSB_WITH_V8`、`JSB_WITH_NODE`、`JSB_WITH_WEB`、`JSB_NATIVE_ESM`、`JSB_WITH_ESSENTIALS`、`JSB_SUPPORT_ASYNC_MODULE_LOADER`、`JSB_THREADING`、`JSB_V8_CPPGC`、`JSB_V8_JITLESS`、`.worker.js`/`.test.js` 不进资源系统的开关 | 编译期常量 | — |
+| `jsb.gen.h`（由 `SCsub` 生成）、`jsb.config.h` | 最终落到头文件里的开关清单：`JSB_WITH_NODE`、`JSB_WITH_WEB`、`JSB_WITH_ESSENTIALS`、`JSB_SUPPORT_ASYNC_MODULE_LOADER`、`JSB_THREADING`、`JSB_V8_CPPGC`、`JSB_V8_JITLESS`、`.worker.js`/`.test.js` 不进资源系统的开关 | 编译期常量 | — |
 
 ---
 
@@ -152,15 +151,14 @@ Godot 主循环（每帧）Main::iteration()
 
 ## 4. 模块加载与解析：两套解析器怎么分工
 
-`Environment::init()`（`bridge/jsb_environment.cpp:495`）按固定顺序注册解析器：
+`Environment::init()`（`bridge/jsb_environment.cpp:504`）按固定顺序注册解析器：
 
 ```
- bridge/jsb_environment.cpp:495  Environment::init()
-   :499  NodeModuleResolver(prefix_only = true)   只接 "node:xxx"
-   :504  NativeESMModuleResolver()                JSB_NATIVE_ESM && JSB_WITH_V8
-   :509    install_host_callbacks()               给 V8 装动态 import 回调
-   :512  DefaultModuleResolver()                  文件模块；说明符在哪由加载钩子那段脚本判
-   :520  NodeModuleResolver()                     裸名 "fs"、"@scope/pkg"
+ bridge/jsb_environment.cpp:504  Environment::init()
+   :508  NodeModuleResolver(prefix_only = true)   只接 "node:xxx"
+   :513  DefaultModuleResolver()                  文件模块；说明符在哪由加载钩子那段脚本判
+   :517  NodeModuleResolver()                     裸名 "fs"、"@scope/pkg"
+   :522  install_node_esm_dynamic_import()         给动态 import() 装引擎自己的回调（只在加载钩子就绪时）
 ```
 
 | 位置 | 做什么 | 什么时候跑 | 坏了会怎样 |

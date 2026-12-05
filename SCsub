@@ -453,14 +453,12 @@ def download_dependency(name, version, target_dir):
 # 提供（见 Environment::start_debugger），不再需要额外的 WebSocket 库。
 
 jsb_defines = [
-    CompileDefines("JSB_WITH_V8", 1 if node_link_plan is not None else 0, [
-        "The v8 C++ API binding layer is compiled in. It is the v8 that ships inside the Node.js bundle.",
-        "Point jsb_node_dir / GODOTJS_NODE_DIR at the Node bundle if it is not in the module's node/ directory.",
-    ]),
     CompileDefines("JSB_WITH_NODE", 1 if node_link_plan is not None else 0, [
         "Run the JavaScript on Node.js: process, the libuv event loop (pumped once per engine frame)",
-        "and the node: builtin modules. The v8 binding layer is unchanged, the engine just owns a Node",
-        "environment on top of it. This is the only native JavaScript engine this module supports.",
+        "and the node: builtin modules. It also compiles in the v8 C++ API binding layer, because the",
+        "v8 we bind against is the one shipped inside the Node bundle - point jsb_node_dir /",
+        "GODOTJS_NODE_DIR at that bundle if it is not in the module's node/ directory.",
+        "This is the only native JavaScript engine this module supports.",
     ]),
     CompileDefines("JSB_WITH_WEB", 1 if jsb_platform == "web" else 0, [
         "Use the host browser's javascript engine.",

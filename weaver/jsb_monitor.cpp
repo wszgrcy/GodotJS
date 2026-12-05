@@ -35,7 +35,7 @@ GodotJSMonitor::GodotJSMonitor()
     JSB_NEW_MONITOR(cached_string_names);
     JSB_NEW_MONITOR(persistent_objects);
     JSB_NEW_MONITOR(allocated_variants);
-#if JSB_WITH_V8
+#if JSB_WITH_NODE
     JSB_NEW_MONITOR(heap_size);
 #endif
 }
@@ -48,7 +48,7 @@ void GodotJSMonitor::_bind_methods()
     JSB_BIND_MONITOR(cached_string_names);
     JSB_BIND_MONITOR(persistent_objects);
     JSB_BIND_MONITOR(allocated_variants);
-#if JSB_WITH_V8
+#if JSB_WITH_NODE
     JSB_BIND_MONITOR(heap_size);
 #endif
 }
@@ -60,7 +60,7 @@ JSB_DEFINE_MONITOR(cached_string_names);
 JSB_DEFINE_MONITOR(persistent_objects);
 JSB_DEFINE_MONITOR(allocated_variants);
 
-#if JSB_WITH_V8
+#if JSB_WITH_NODE
     JSB_DEFINE_CUSTOM_MONITOR(heap_size, u.u64_cap[0]);
 #endif
 

@@ -146,7 +146,7 @@ namespace jsb
     // translate js val into gd variant with an expected type
     bool TypeConvert::js_to_gd_var(v8::Isolate* isolate, const v8::Local<v8::Context>& context, const v8::Local<v8::Value>& p_jval, Variant::Type p_type, Variant& r_cvar)
     {
-#if JSB_WITH_V8
+#if JSB_WITH_NODE
         if (p_jval->IsProxy())
 #else
         if (p_jval->IsObject())
@@ -519,7 +519,7 @@ namespace jsb
         {
             const v8::Local<v8::Object> self = p_jval.As<v8::Object>();
 
-#if JSB_WITH_V8
+#if JSB_WITH_NODE
             if (p_jval->IsProxy())
 #else
             if (p_jval->IsObject())
@@ -667,7 +667,7 @@ namespace jsb
             return false;
         }
 
-#if JSB_WITH_V8
+#if JSB_WITH_NODE
         if (p_jval->IsProxy())
 #else
         if (p_jval->IsObject())

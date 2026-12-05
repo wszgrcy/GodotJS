@@ -17,7 +17,7 @@ namespace jsb::internal
         SafeNumeric<uint32_t> alive_variants_num_;
 #endif
 
-#if JSB_WITH_V8
+#if JSB_WITH_NODE
         // v8 implementation of deleter is probably called from JS gc threads
         // so we need thread-safe version
         PagedAllocator<Variant, true> paged_allocator_;

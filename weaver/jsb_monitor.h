@@ -26,7 +26,7 @@ protected:
     JSB_DECLARE_MONITOR(persistent_objects);
     JSB_DECLARE_MONITOR(allocated_variants);
 
-#if JSB_WITH_V8
+#if JSB_WITH_NODE
     JSB_DECLARE_MONITOR(heap_size);
 #endif
 

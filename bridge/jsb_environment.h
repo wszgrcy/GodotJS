@@ -678,7 +678,7 @@ namespace jsb
 
                 if (!env->is_disposing())
                 {
-#if JSB_WITH_V8
+#if JSB_WITH_NODE
                     info.SetSecondPassCallback(&object_gc_callback_second_pass);
 #else
                     object_gc_callback_second_pass(info);
@@ -716,7 +716,7 @@ namespace jsb
             Environment* env = (Environment*) deleter_data;
 
             // valuetype deleter is run in a background thread in v8.impl
-#if JSB_WITH_V8
+#if JSB_WITH_NODE
             // `Callable/Array/Dictionary` may contain reference-based objects.
             // executing the destructor of a reference-based object may cause crash (not thread-safe),
             // release them in main thread for simplicity.

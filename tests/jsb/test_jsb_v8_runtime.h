@@ -4,7 +4,7 @@
 #include "jsb_test_helpers.h"
 #include "../../bridge/jsb_builtins.h"
 
-#if JSB_WITH_V8
+#if JSB_WITH_NODE
 // all v8.impl specific test cases
 namespace jsb::tests
 {

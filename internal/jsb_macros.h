@@ -39,8 +39,9 @@
 #   define jsb_checkf(Condition, Format, ...) (void) 0
 #endif
 
-// only check if compiling with v8 impl
-#if JSB_WITH_V8
+// only the native build links the V8 C++ API binding layer (impl/v8); the web target
+// has no such layer, so these checks expand to nothing there
+#if JSB_WITH_NODE
 #   define jsb_v8_check(Condition) jsb_check(Condition)
 #   define jsb_v8_checkf(Condition, Format, ...) jsb_checkf(Condition, Format, ...)
 #else

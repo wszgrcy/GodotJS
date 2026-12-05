@@ -168,7 +168,7 @@ namespace jsb
 
             if (v8::Local<v8::Value> proxy; result.ToLocal(&proxy))
             {
-#if JSB_WITH_V8
+#if JSB_WITH_NODE
                 jsb_check(proxy->IsProxy());
 #endif
                 loader_.Reset(p_env->get_isolate(), proxy.As<v8::Object>());
