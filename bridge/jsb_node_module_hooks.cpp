@@ -83,6 +83,19 @@ namespace jsb
         return in_embedded_module_table(p_name);
     }
 
+    void get_embedded_runtime_module_names(Vector<String>& r_names)
+    {
+        for (const char* const name : kEmbeddedRuntimeModules)
+        {
+            r_names.push_back(name);
+        }
+    }
+
+    bool read_embedded_module_source(const String& p_name, String& r_source)
+    {
+        return read_embedded_module(p_name, r_source);
+    }
+
 } // namespace jsb
 
 #if JSB_WITH_NODE
@@ -731,6 +744,12 @@ namespace jsb
 		throw new Error("this Node build does not provide module.registerHooks()");
 	}
 
+	// 剥类型这件事只有 Node 自己能干。导出发浏览器的包的时候要用它把 `.ts` 变成浏览器能跑的 `.js`，
+	// 所以在这里把它挂到全局（读它的那一边见 Environment::strip_types）。
+	globalThis.__jsbStripTypes = typeof nodeModule.stripTypeScriptTypes === "function"
+		? (source) => nodeModule.stripTypeScriptTypes(source, { mode: "strip" })
+		: null;
+
 	const PROTOCOLS = ["res", "user", "preset"];
 	const PRESET_PROTOCOL = "preset://";
 
@@ -1128,31 +1147,6 @@ namespace jsb
         }
 
         /**
-         * 取引擎自带模块（`godot`、`godot-jsb`）的导出对象。Node 的加载钩子的 load 一侧调它，
-         * 所以这类模块在 Node 的 require 里也只有一条入口。
-         */
-        void load_engine_module(const v8::FunctionCallbackInfo<v8::Value>& info)
-        {
-            v8::Isolate* isolate = info.GetIsolate();
-            const v8::Local<v8::Context> context = isolate->GetCurrentContext();
-            Environment* env = Environment::wrap(context);
-            if (env == nullptr || info.Length() < 1 || !info[0]->IsString())
-            {
-                jsb_throw(isolate, "a module name is expected");
-                return;
-            }
-            const v8::HandleScope handle_scope(isolate);
-            const String name = impl::Helper::to_string(isolate, info[0]);
-            v8::Local<v8::Value> exports;
-            if (!env->load_engine_module(name, exports))
-            {
-                // 失败时异常已经挂在 isolate 上，交给 Node 的 require 原样抛给调用方
-                return;
-            }
-            info.GetReturnValue().Set(exports);
-        }
-
-        /**
          * 脚本问某个引擎模块能不能具名引入（导出表的属性名列得出）。
          * `godot`、`godot-jsb` 返 false：它们的导出对象是运行时现造的，ES 模块链接阶段列不全名字。
          */
@@ -1249,11 +1243,9 @@ namespace jsb
                 ->Set(context, impl::Helper::new_string_ascii(isolate, "__jsbIsEngineModule"), is_engine_module)
                 .Check();
 
-        // 引擎自带模块的取用入口（`godot` / `godot-jsb`），加载钩子的 load 一侧用
-        const v8::Local<v8::Function> load_engine_module_func = JSB_NEW_FUNCTION(context, load_engine_module, {});
-        context->Global()
-                ->Set(context, impl::Helper::new_string_ascii(isolate, "__jsbLoadEngineModule"), load_engine_module_func)
-                .Check();
+        // 引擎自带模块的取用入口（`godot` / `godot-jsb`），加载钩子的 load 一侧用；
+        // 浏览器构建装的也是同一个入口，两边共用（见 bridge/jsb_environment.cpp）。
+        install_engine_module_loader_global(p_env);
 
         const v8::Local<v8::Function> has_named_exports = JSB_NEW_FUNCTION(context, module_has_named_exports, {});
         context->Global()
@@ -1319,14 +1311,20 @@ namespace jsb
             return location;
         }
 
+        // 这个入口也从引擎那边调（导出插件就调它），调用方不保证已经进入过 isolate：
+        // V8 造句柄要有 HandleScope，没有就直接把进程判死，所以自己把作用域套上。
+        v8::Isolate* isolate = p_env->get_isolate();
+        v8::Isolate::Scope isolate_scope(isolate);
+        v8::HandleScope handle_scope(isolate);
+        const v8::Local<v8::Context> context = p_env->get_context();
+        const v8::Context::Scope context_scope(context);
+
         const v8::Local<v8::Object> api = hooked_api(p_env, "module");
         if (api.IsEmpty())
         {
             return location;
         }
 
-        v8::Isolate* isolate = p_env->get_isolate();
-        const v8::Local<v8::Context> context = p_env->get_context();
         const v8::Local<v8::Value> find_value =
                 api->Get(context, impl::Helper::new_string_ascii(isolate, "find")).FromMaybe(v8::Local<v8::Value>());
         if (!find_value->IsFunction())
@@ -1334,7 +1332,6 @@ namespace jsb
             return location;
         }
 
-        const v8::HandleScope handle_scope(isolate);
         v8::Local<v8::Value> argv[] = {
             impl::Helper::new_string(isolate, p_specifier),
             impl::Helper::new_string(isolate, p_referrer),

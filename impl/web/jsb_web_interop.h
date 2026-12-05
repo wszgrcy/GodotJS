@@ -179,4 +179,10 @@ JSBROWSER_API jsb::impl::StackPosition jsbi_NewSet(jsb::impl::JSRuntime engine_i
 JSBROWSER_API jsb::impl::StackPosition jsbi_SetAsArray(jsb::impl::JSRuntime engine_id, jsb::impl::StackPosition stack_pos);
 JSBROWSER_API jsb::impl::ResultValue jsbi_SetAdd(jsb::impl::JSRuntime engine_id, jsb::impl::StackPosition set_sp, jsb::impl::StackPosition value_sp);
 
+// 模块预载：模块由浏览器取、浏览器执行，这边只报进度、交结果（实现看 impl/web/js/jsb_module_preload.js）。
+JSBROWSER_API void jsbi_StartModuleBoot(jsb::impl::JSRuntime engine_id, const char* manifest_path);
+JSBROWSER_API int jsbi_GetModuleBootState(jsb::impl::JSRuntime engine_id);
+JSBROWSER_API jsb::impl::StackPosition jsbi_GetModuleBootError(jsb::impl::JSRuntime engine_id);
+JSBROWSER_API jsb::impl::StackPosition jsbi_GetLoadedModule(jsb::impl::JSRuntime engine_id, const char* specifier);
+
 #endif

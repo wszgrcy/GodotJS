@@ -8,6 +8,17 @@
 
 #include "jsb_script.h"
 
+#if JSB_WITH_WEB
+#include "scene/main/node.h"
+#include "scene/main/scene_tree.h"
+#include "scene/resources/packed_scene.h"
+#include "core/config/project_settings.h"
+#include "core/io/resource_loader.h"
+#include "core/io/resource_uid.h"
+#include "core/object/class_db.h"
+#include "core/object/script_language.h"
+#endif
+
 #ifdef TOOLS_ENABLED
 #include "../weaver-editor/templates/templates.gen.h"
 #endif
@@ -109,6 +120,21 @@ void GodotJSScriptLanguage::init()
 #if JSB_DEBUG
     if (jsb::compat::Performance::get_singleton()) monitor_ = memnew(GodotJSMonitor);
 #endif
+
+#if JSB_WITH_WEB
+    // 浏览器里的脚本模块只能由浏览器自己去取（原生 ES 模块），而项目脚本开头就要 `extends` 引擎里的类，
+    // 那些类要到引擎的 main 跑起来之后才有 —— 所以模块只能在引擎启动这段时间里并行取，取齐之前引擎不能碰脚本。
+    // 这里先把入口场景换成导出器准备的那份空场景，取齐了（frame 里问）再切回去。
+    // 包里没那层准备（导出器没跑）就什么都不做，启动流程跟以前一模一样。
+    const String main_scene = GLOBAL_GET("application/run/main_scene");
+    if (!main_scene.is_empty() && jsb::web_module_boot_start(environment_.get()))
+    {
+        // 入口场景写成 uid:// 的时候先换成路径，后面切场景只认路径
+        web_boot_main_scene_ = ResourceUID::ensure_path(main_scene);
+        ProjectSettings::get_singleton()->set("application/run/main_scene", String(jsb::kWebBootScenePath));
+        web_boot_state_ = jsb::WebModuleBootState::kLoading;
+    }
+#endif
 }
 
 void GodotJSScriptLanguage::finish()
@@ -140,6 +166,24 @@ void GodotJSScriptLanguage::frame()
     // 定时器时钟由 Environment 自己按墙上时钟推进，这里只负责每帧推一次。
     environment_->update();
 
+#if JSB_WITH_WEB
+    if (web_boot_state_ == jsb::WebModuleBootState::kLoading)
+    {
+        String error;
+        web_boot_state_ = jsb::web_module_boot_poll(environment_.get(), &error);
+        if (web_boot_state_ == jsb::WebModuleBootState::kReady)
+        {
+            resume_after_web_boot();
+        }
+        else if (web_boot_state_ == jsb::WebModuleBootState::kFailed)
+        {
+            // 清单都没读到，入口场景多半也跑不起来；照旧切过去，让它把原因报在画面上，
+            // 比停在那份空场景里什么也看不到好查。
+            ERR_PRINT(vformat("GodotJS: preloading the project's modules failed (%s), starting the main scene anyway", error));
+            resume_after_web_boot();
+        }
+    }
+#endif
 #if JSB_DEBUG
     {
         MutexLock lock(mutex_);
@@ -159,6 +203,104 @@ void GodotJSScriptLanguage::frame()
     }
 #endif
 }
+
+#if JSB_WITH_WEB
+void GodotJSScriptLanguage::resume_after_web_boot()
+{
+    web_boot_state_ = jsb::WebModuleBootState::kNotStarted;
+
+    // 引擎自带那几份模块（`jsb.core` 这些）现在浏览器取到了，补上：
+    // 环境初始化时它们还没到，那一步在浏览器构建里跳过了（见 Environment::init）。
+    if (const Error err = environment_->ensure_runtime_entry_modules(); err != OK)
+    {
+        ERR_PRINT("GodotJS: the engine's own runtime modules are still not available after preloading");
+    }
+
+    // 自动加载：引擎启动时脚本还没到，那几条要么没建起来、要么建了个空壳，
+    // 这里把缺的补上（建法跟 Main::start 里那一段一致），再把入口场景还回去。
+    SceneTree* scene_tree = Object::cast_to<SceneTree>(OS::get_singleton()->get_main_loop());
+    if (scene_tree == nullptr)
+    {
+        ERR_PRINT("GodotJS: the main loop is not a SceneTree, cannot start the main scene after preloading the modules");
+        web_boot_main_scene_ = String();
+        return;
+    }
+
+    const HashMap<StringName, ProjectSettings::AutoloadInfo>& autoloads = ProjectSettings::get_singleton()->get_autoload_list();
+    for (const KeyValue<StringName, ProjectSettings::AutoloadInfo>& E : autoloads)
+    {
+        const ProjectSettings::AutoloadInfo& info = E.value;
+        if (scene_tree->get_root()->get_node_or_null(NodePath(info.name)) != nullptr)
+        {
+            continue; // 引擎启动时已经建好了
+        }
+        Node* node = instantiate_autoload(info.path);
+        if (node == nullptr)
+        {
+            continue; // 具体原因已经在 ResourceLoader 那边报过了
+        }
+        node->set_name(info.name);
+        if (info.is_singleton)
+        {
+            for (int i = 0; i < ScriptServer::get_language_count(); ++i)
+            {
+                ScriptServer::get_language(i)->add_global_constant(info.name, node);
+            }
+        }
+        scene_tree->get_root()->add_child(node);
+    }
+
+    // 把入口场景还回去：后面再有人问项目设置，看到的应该是项目自己写的那份
+    ProjectSettings::get_singleton()->set("application/run/main_scene", web_boot_main_scene_);
+    if (const Error err = scene_tree->change_scene_to_file(web_boot_main_scene_); err != OK)
+    {
+        ERR_PRINT(vformat("GodotJS: cannot start the main scene '%s'", web_boot_main_scene_));
+    }
+    web_boot_main_scene_ = String();
+}
+
+/** 照着 Main::start 里自动加载那一段的写法建一个自动加载节点（这里只补脚本那类） */
+Node* GodotJSScriptLanguage::instantiate_autoload(const String& p_path)
+{
+    Node* node = nullptr;
+    if (ResourceLoader::get_resource_type(p_path) == "PackedScene")
+    {
+        Ref<PackedScene> scene;
+        scene.instantiate();
+        scene->set_path(ResourceUID::ensure_path(p_path));
+        scene->reload_from_file();
+        if (scene.is_valid())
+        {
+            node = scene->instantiate();
+        }
+    }
+    else
+    {
+        const Ref<Resource> res = ResourceLoader::load(p_path);
+        const Ref<Script> script_res = res;
+        if (script_res.is_valid())
+        {
+            const StringName base_type = script_res->get_instance_base_type();
+            if (!ClassDB::is_parent_class(base_type, "Node"))
+            {
+                ERR_PRINT(vformat("GodotJS: cannot start the autoload '%s', the script does not inherit from Node", p_path));
+                return nullptr;
+            }
+            Object* obj = ClassDB::instantiate(base_type);
+            node = Object::cast_to<Node>(obj);
+            if (node != nullptr)
+            {
+                node->set_script(script_res);
+            }
+        }
+    }
+    if (node == nullptr)
+    {
+        ERR_PRINT(vformat("GodotJS: cannot start the autoload '%s'", p_path));
+    }
+    return node;
+}
+#endif
 
 struct JavaScriptControlFlowKeywords
 {

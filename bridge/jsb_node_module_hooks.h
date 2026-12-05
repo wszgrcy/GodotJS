@@ -12,6 +12,15 @@ namespace jsb
      */
     bool is_embedded_module_name(const String& p_name);
 
+    /**
+     * 运行期内嵌模块的名字表（`godot.lib.api`、`jsb.core` 这些）。
+     * 导出浏览器产物时要把这几份源码一并发出去：浏览器读不到引擎二进制里嵌的东西。
+     */
+    void get_embedded_runtime_module_names(Vector<String>& r_names);
+
+    /** 读一份内嵌模块的源码（构建时嵌进引擎二进制的那份）；没这个名字返回 false */
+    bool read_embedded_module_source(const String& p_name, String& r_source);
+
     /** 说明符解析的结果：文件在哪、是什么模块格式 */
     struct ModuleSourceLocation
     {

@@ -4,8 +4,13 @@
 #include "../bridge/jsb_bridge.h"
 #include "../compat/jsb_compat.h"
 
+#if JSB_WITH_WEB
+#include "../bridge/jsb_web_module_hooks.h"
+#endif
+
 class GodotJSScript;
 class GodotJSMonitor;
+class Node;
 
 namespace jsb
 {
@@ -100,6 +105,12 @@ private:
     bool once_inited_ = false;
     std::shared_ptr<jsb::Environment> environment_;
 
+#if JSB_WITH_WEB
+    // 浏览器构建里先等浏览器把那批模块取完，再让引擎去读真正的入口场景，见 init() / frame()。
+    jsb::WebModuleBootState web_boot_state_ = jsb::WebModuleBootState::kNotStarted;
+    // 项目原本的入口场景，模块到齐了就把引擎切回这份
+    String web_boot_main_scene_;
+#endif
     Mutex shadow_mutex_;
     std::vector<ShadowEnvironment> shadow_environments_;
 
@@ -264,6 +275,13 @@ public:
 private:
     std::shared_ptr<jsb::Environment> create_shadow_environment();
     void destroy_shadow_environment(const std::shared_ptr<jsb::Environment>& p_env);
+
+#if JSB_WITH_WEB
+    // 模块到齐（或者预载失败）了，补上自动加载、把引擎切回项目自己的入口场景
+    void resume_after_web_boot();
+    // 照 Main::start 里自动加载那一段的写法建一个自动加载节点
+    Node* instantiate_autoload(const String& p_path);
+#endif
 };
 
 #endif

@@ -380,6 +380,14 @@ namespace jsb
         Error load(const String& p_name, LoadedScript** r_script = nullptr);
 
         /**
+         * 把运行期自己要用的那几份内嵌模块（`jsb.core`、`godot.annotations`、`jsb.inject`）读进来，读过一次就不再读。
+         *
+         * Node 构建在 `init()` 里就读了（源码嵌在引擎二进制里）；浏览器构建那会儿还什么都读不到
+         * （模块得等浏览器按发布目录里的清单预载完），所以改成第一次要用的时候再读。
+         */
+        Error ensure_runtime_entry_modules();
+
+        /**
          * C++ 这边要执行一个模块的入口：把说明符交给 Node 的 require，拿回导出对象。
          *
          * CommonJS 的模块外壳、`require.cache`、循环依赖、ES 模块、`.ts` 剥类型全部由 Node 负责。
@@ -564,6 +572,16 @@ namespace jsb
          */
         bool load_engine_module(const StringName& p_module_id, v8::Local<v8::Value>& r_exports);
 
+#if JSB_WITH_NODE
+        /**
+         * 把 TypeScript 的类型记号去掉，留下能直接跑的 JavaScript（Node 自带的那份剥类型实现，
+         * 只会去掉类型，不会改写语义，行号也不变）。
+         *
+         * 导出发浏览器的包时要用：浏览器只认 JavaScript，`.ts` 必须在导出这一步就变成 `.js`。
+         */
+        bool strip_types(const String& p_source, String& r_stripped);
+#endif
+
         /// 名为 p_module_id 的引擎模块在，且它的导出名列得出来（能给 ES 模块的具名 import 用）。
         bool module_has_named_exports(const StringName& p_module_id) const
         {
@@ -621,6 +639,8 @@ namespace jsb
         static std::shared_ptr<Environment> _access();
 
     private:
+        bool runtime_entry_modules_loaded_ = false;
+
         void exec_async_calls();
         void exec_async_call(AsyncCall::Type p_type, void* p_binding);
 
@@ -720,6 +740,12 @@ namespace jsb
 
         void free_object(void* p_pointer, FinalizationType p_finalize);
     };
+
+    /**
+     * 给全局装 `__jsbLoadEngineModule`：不要文件的那批模块（`godot`、`godot-jsb`）在生成的
+     * `godot.js` / `godot-jsb.js` 里就是叫它取自自己。Node 的加载钩子与浏览器构建共用这一份实现。
+     */
+    void install_engine_module_loader_global(class Environment* p_env);
 
 }
 

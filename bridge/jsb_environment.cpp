@@ -12,6 +12,7 @@
 #include "jsb_node_loader.h"
 #include "jsb_thread_safe_for_nodes_scope.h"
 #include "jsb_node_module_hooks.h"
+#include "jsb_web_module_hooks.h"
 
 #include "../impl/node/jsb_node.h"
 
@@ -237,6 +238,44 @@ namespace jsb
 
     }
 
+    namespace
+    {
+        /**
+         * `__jsbLoadEngineModule("godot")` 的实现：不靠文件的那批模块（`godot`、`godot-jsb`）
+         * 直接从 C++ 这边登记的那份表里取。Node 的加载钩子与浏览器构建生成的代码是同一份，
+         * 两边共用这个入口。
+         */
+        void load_engine_module_callback(const v8::FunctionCallbackInfo<v8::Value>& info)
+        {
+            v8::Isolate* isolate = info.GetIsolate();
+            Environment* env = Environment::wrap(isolate->GetCurrentContext());
+            if (env == nullptr || info.Length() < 1 || !info[0]->IsString())
+            {
+                impl::Helper::throw_error(isolate, "a module name is expected");
+                return;
+            }
+            const v8::HandleScope handle_scope(isolate);
+            const String name = impl::Helper::to_string(isolate, info[0]);
+            v8::Local<v8::Value> exports;
+            if (!env->load_engine_module(name, exports))
+            {
+                // 失败时异常已经挂在 isolate 上，交给调用方原样抛出去
+                return;
+            }
+            info.GetReturnValue().Set(exports);
+        }
+    } // namespace
+
+    void install_engine_module_loader_global(Environment* p_env)
+    {
+        v8::Isolate* isolate = p_env->get_isolate();
+        const v8::Local<v8::Context> context = p_env->get_context();
+        const v8::Local<v8::Function> func = JSB_NEW_FUNCTION(context, load_engine_module_callback, {});
+        context->Global()
+                ->Set(context, impl::Helper::new_string_ascii(isolate, "__jsbLoadEngineModule"), func)
+                .Check();
+    }
+
     Environment::Environment(const CreateParams& p_params)
         : thread_id_(p_params.thread_id)
         , object_db_(p_params.initial_object_slots)
@@ -390,6 +429,9 @@ namespace jsb
                 // 后面第一次 require/import 到这些路径时才认得它们。
                 const bool hooks_installed = install_node_module_hooks(this);
                 jsb_checkf(hooks_installed, "cannot install the Node module loader hooks");
+#elif JSB_WITH_WEB
+                // 没有 Node 的加载器：只装两个全局——引擎自带模块的取用入口，以及一个只会说「用不了」的 require。
+                install_web_module_hooks(this);
 #endif
             }
 
@@ -448,17 +490,80 @@ namespace jsb
 
         // 运行期内嵌模块：`godot.annotations` 与 `jsb.inject` 给 Godot 的类型装上注入（后者会顺带
         // 把 `godot.lib.api`、`godot.typeloader` 拉起来）；`jsb.core` 里的函数给 C++ 侧读（脚本注解与
-        // `$wait`，见 Environment::get_internal_script_function）。这些源码嵌在引擎二进制里（见 SCsub），
-        // 要靠 Node 剥类型才能跑。Shadow 环境也要跑脚本（编辑器后台读脚本的类名、属性、信号），
-        // 所以这三份跟主环境一样载入。
+        // `$wait`）。这些源码嵌在引擎二进制里（见 SCsub）。
+        // Shadow 环境也要跑脚本（编辑器后台读脚本的类名、属性、信号），所以这三份跟主环境一样载入。
+        // 浏览器构建先跳过：这几份模块也是导到发布目录里的普通文件，要等浏览器取上来才有
+        //（见 GodotJSScriptLanguage::resume_after_web_boot）。
+#if !JSB_WITH_WEB
+        jsb_ensuref(ensure_runtime_entry_modules() == OK,
+                "the embedded modules were not found, run 'scons' again to refresh all *.gen.cpp sources");
+#endif
+    }
+
+    Error Environment::ensure_runtime_entry_modules()
+    {
+        if (runtime_entry_modules_loaded_)
+        {
+            return OK;
+        }
+
+        // 先立旗再读：`jsb.inject` 会顺着 require 把 `godot.lib.api`、`godot.typeloader` 拉起来，
+        // 那几份也走 load()，不先立旗就会绕回这里重复载入
+        runtime_entry_modules_loaded_ = true;
+
         static constexpr const char* const kRuntimeEntryModules[] = { "jsb.core", "godot.annotations", "jsb.inject" };
         for (const char* const module_id : kRuntimeEntryModules)
         {
-            jsb_ensuref(load(module_id) == OK,
-                "the embedded module '%s' was not found, run 'scons' again to refresh all *.gen.cpp sources",
-                module_id);
+            if (load(module_id) != OK)
+            {
+                // 没读成就当没读过，下次有人要用再试一次，报错也跟着报在那次上
+                runtime_entry_modules_loaded_ = false;
+                JSB_LOG(Error, "the runtime module '%s' could not be loaded", module_id);
+                return ERR_COMPILATION_FAILED;
+            }
         }
+        return OK;
     }
+
+#if JSB_WITH_NODE
+    bool Environment::strip_types(const String& p_source, String& r_stripped)
+    {
+        // 导出发浏览器的包时由导出插件调用，那时候引擎这边没开过任何 V8 作用域，自己套上。
+        v8::Isolate::Scope isolate_scope(isolate_);
+        v8::HandleScope handle_scope(isolate_);
+        const v8::Local<v8::Context> context = context_.Get(isolate_);
+        const v8::Context::Scope context_scope(context);
+
+        v8::Local<v8::Value> strip_fn;
+        if (!context->Global()
+                     ->Get(context, impl::Helper::new_string_ascii(isolate_, "__jsbStripTypes"))
+                     .ToLocal(&strip_fn)
+                || !strip_fn->IsFunction())
+        {
+            JSB_LOG(Error,
+                "this Node build cannot strip TypeScript types, so `.ts` sources cannot be turned into "
+                "browser modules (looking for node:module's stripTypeScriptTypes)");
+            return false;
+        }
+
+        v8::Local<v8::Value> argv[] = { impl::Helper::new_string(isolate_, p_source) };
+        const v8::TryCatch try_catch(isolate_);
+        v8::Local<v8::Value> result;
+        if (!strip_fn.As<v8::Function>()->Call(context, v8::Undefined(isolate_), 1, argv).ToLocal(&result))
+        {
+            String message = "(unknown error)";
+            if (!try_catch.Message().IsEmpty())
+            {
+                const v8::String::Utf8Value utf8(isolate_, try_catch.Message()->Get());
+                message = String::utf8(*utf8);
+            }
+            JSB_LOG(Error, "cannot strip the TypeScript types from this source: %s", message);
+            return false;
+        }
+        r_stripped = impl::Helper::to_string(isolate_, result);
+        return true;
+    }
+#endif // JSB_WITH_NODE
 
     void Environment::dispose()
     {
@@ -1036,9 +1141,12 @@ namespace jsb
 
 #if JSB_WITH_NODE
         return require_module_via_node(this, p_specifier, r_exports);
+#elif JSB_WITH_WEB
+        // 浏览器构建：模块由浏览器提前加载好（见 bridge/jsb_web_module_hooks.cpp），这里只负责取出来。
+        return web_module_lookup(this, p_specifier, r_exports);
 #else
-        // 浏览器构建里没有 Node，也没有第二套模块执行器
-        impl::Helper::throw_error(isolate_, jsb_format("reading a module needs the Node module loader, which this build does not have (tried '%s')", p_specifier));
+        // 两边都没有：这份构建既不读文件也不跑模块，说清楚比编一个错强
+        impl::Helper::throw_error(isolate_, jsb_format("reading a module needs a module loader, which this build does not have (tried '%s')", p_specifier));
         return false;
 #endif
     }
@@ -1047,6 +1155,16 @@ namespace jsb
     {
         JSB_BENCHMARK_SCOPE(JSRealm, load);
         check_internal_state();
+
+#if JSB_WITH_WEB
+        // 浏览器构建里那三份内嵌模块是导到发布目录里的文件，引擎刚启动那会儿浏览器还没取上来；
+        // 取齐之后第一次用到这里补上（取齐的动作在 GodotJSScriptLanguage::resume_after_web_boot）。
+        if (Error err = ensure_runtime_entry_modules(); err != OK)
+        {
+            if (r_script) *r_script = nullptr;
+            return err;
+        }
+#endif
 
         v8::Isolate* isolate = get_isolate();
         v8::Isolate::Scope isolate_scope(isolate);

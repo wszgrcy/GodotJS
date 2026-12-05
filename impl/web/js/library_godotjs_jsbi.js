@@ -1,8 +1,9 @@
-
+// GodotJS 浏览器侧的桥：把 C++ 那边要的操作接到浏览器的对象上。
+// 引擎启动前的模块预载不在这个文件里，在 impl/web/js/jsb_module_preload.js（那份 pre-js 先跑，
+// 预载表 jsbModuleBoot 也在那儿定义，下面的 jsbi_GetLoadedModule 直接查它）。
 const GodotJSBrowserInterface = {
     // $GodotJSBrowserInterface__deps: ['$GodotRuntime'],
     // $GodotJSBrowserInterface: {},
-
     "jsbi_init": function (gc_callback, unhandled_rejection, call_function, call_accessor, generate_internal_data, on_worker_message, on_worker_message_from_pthread, worker_get_or_add_native_transfer, debug_build, bridge_logging) {
         return _jsbb_.init({
             gc_callback,
@@ -175,6 +176,13 @@ const GodotJSBrowserInterface = {
     "jsbi_SetAdd": function (engine_id, set_sp, value_sp) { return _jsbb_.GetEngine(engine_id).SetAdd(set_sp, value_sp); },
 
     "jsbi_IsSet": function (engine_id, stack_pos) { return _jsbb_.GetEngine(engine_id).IsSet(stack_pos); },
+
+    // 模块预载：浏览器里没有 Node 的模块系统，模块由浏览器自己取、自己执行（原生 ES 模块）。
+    // 下面四个入口只报进度、交结果，具体实现看 impl/web/js/jsb_module_preload.js 里那张 jsbModuleBoot。
+    "jsbi_StartModuleBoot": function (engine_id, manifest_path_ptr) { return jsbModuleBoot.start(_jsbb_.wasmop.UTF8ToString(manifest_path_ptr)); },
+    "jsbi_GetModuleBootState": function (engine_id) { return jsbModuleBoot.state; },
+    "jsbi_GetModuleBootError": function (engine_id) { return jsbModuleBoot.errorStackPos(_jsbb_.GetEngine(engine_id)); },
+    "jsbi_GetLoadedModule": function (engine_id, spec_ptr) { return jsbModuleBoot.moduleStackPos(_jsbb_.GetEngine(engine_id), _jsbb_.wasmop.UTF8ToString(spec_ptr)); },
 
 }
 

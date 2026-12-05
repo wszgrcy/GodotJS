@@ -22,12 +22,18 @@ interface InteropProtocol {
 
     generate_internal_data(opaque: IntPtr, internal_field_count: number): IntPtr;
 
-    on_worker_message(data_sp: StackPosition, transfer_id: number): void;
-    on_worker_message_from_pthread(sender_pthread_id: number, data_sp: StackPosition, transfer_id: number): void;
-    worker_get_or_add_native_transfer(pthread_id: number, engine_opaque: IntPtr, transfer_id: number, value_sp: StackPosition): number;
+    // 下面三个负责把消息递给 Worker。C++ 那一侧没给函数指针时它们就是 undefined，
+    // 所以声明成可选，真要用到再把原因报出来，而不是让整个桥初始化失败。
+    on_worker_message?(data_sp: StackPosition, transfer_id: number): void;
+    on_worker_message_from_pthread?(sender_pthread_id: number, data_sp: StackPosition, transfer_id: number): void;
+    worker_get_or_add_native_transfer?(pthread_id: number, engine_opaque: IntPtr, transfer_id: number, value_sp: StackPosition): number;
 }
 
-type InitOptions = Record<keyof InteropProtocol, number> & {
+type InitOptions = Record<
+    "gc_callback" | "unhandled_rejection" | "call_function" | "call_accessor" | "generate_internal_data", number
+> & Partial<Record<
+    "on_worker_message" | "on_worker_message_from_pthread" | "worker_get_or_add_native_transfer", number
+>> & {
     bridge_logging: boolean;
     debug_build: boolean;
 };
@@ -79,7 +85,17 @@ function getJSWorkerParent(): null | JSWorkerLike {
     }
 
     const require = (globalThis as GodotWorkerGlobal)["require"];
-    const module = typeof require === "function" ? require("godot.worker") : undefined;
+    // 浏览器构建里 `require` 可能只是一个「什么都不读、直接报错」的占位入口（见 jsb_web_module_hooks.cpp），
+    // 探一下就能，探不到当没有这个模块。
+    let required: GodotWorkerModule | undefined = undefined;
+    if (typeof require === "function") {
+        try {
+            required = require("godot.worker");
+        } catch {
+            required = undefined;
+        }
+    }
+    const module = required;
     const worker_parent_candidate = module?.["JSWorkerParent"];
 
     if (worker_parent_candidate && typeof worker_parent_candidate.onmessage === "function") {
@@ -1498,10 +1514,14 @@ class _jsbb_ {
                 call_function: GodotRuntime.get_func(interop.call_function),
                 call_accessor: GodotRuntime.get_func(interop.call_accessor),
                 generate_internal_data: GodotRuntime.get_func(interop.generate_internal_data),
-                on_worker_message: GodotRuntime.get_func(interop.on_worker_message),
-                on_worker_message_from_pthread: GodotRuntime.get_func(interop.on_worker_message_from_pthread),
-                worker_get_or_add_native_transfer: GodotRuntime.get_func(interop.worker_get_or_add_native_transfer),
             };
+            // Worker 那三个入口由 C++ 侧决定给不给（没给就是这份构建不做 worker 消息转发）。
+            // get_func 遇到 undefined 会直接抛 TypeError，把整个桥带死，所以先问一句再装。
+            for (const key of ["on_worker_message", "on_worker_message_from_pthread", "worker_get_or_add_native_transfer"] as const) {
+                if (typeof interop[key] === "number") {
+                    this.interop[key] = GodotRuntime.get_func(interop[key] as number);
+                }
+            }
             this.wasmop = { UTF8ToString, stringToUTF8, lengthBytesUTF8, _malloc, _free };
             for (const key of Object.keys(this.interop) as Array<keyof InteropProtocol>) {
                 jsbb_console.trace("define jsbi.interop", key, typeof this.interop[key]);
@@ -1601,7 +1621,11 @@ class _jsbb_ {
         }
 
         const value_sp = engine.stack.Push(value);
-        const native_index = this.interop.worker_get_or_add_native_transfer(pthread_id, engine_opaque, transfer_id, value_sp);
+        const transfer_func = this.interop.worker_get_or_add_native_transfer;
+        if (!transfer_func) {
+            throw new Error("handing a Godot Object to a Worker needs the native transfer helper, which this engine build does not provide");
+        }
+        const native_index = transfer_func(pthread_id, engine_opaque, transfer_id, value_sp);
 
         if (!Number.isInteger(native_index) || native_index < 0) {
             const object_record = value as Record<PropertyKey, unknown>;
@@ -1653,7 +1677,12 @@ class _jsbb_ {
         }
 
         const value_sp = engine.stack.Push(value);
-        const native_index = this.interop.worker_get_or_add_native_transfer(pthread_id, engine_opaque, transfer_id, value_sp);
+        const transfer_func = this.interop.worker_get_or_add_native_transfer;
+        if (!transfer_func) {
+            // 这份构建没有 native transfer 的入口，只能当“这个值递不过去”处理，调用方会走备用路径
+            return undefined;
+        }
+        const native_index = transfer_func(pthread_id, engine_opaque, transfer_id, value_sp);
 
         if (Number.isInteger(native_index) && native_index >= 0) {
             const index = native_index >>> 0;
@@ -1952,6 +1981,12 @@ class _jsbb_ {
             return;
         }
 
+        // C++ 侧没给接收入口就不去接走 worker 的消息：接了也没人处理，反而把本来该给
+        // emscripten 的消息吞掉了
+        if (!this.interop.on_worker_message) {
+            return;
+        }
+
         const original_get_new_worker = PThread.getNewWorker;
 
         if (original_get_new_worker.__jsb_wrapped) {
@@ -2123,15 +2158,24 @@ class _jsbb_ {
             return;
         }
 
+        // 带 Godot 对象的消息要靠 C++ 那一侧的入口接，C++ 没交进来就只能丢掉，并说清为什么
+        const on_message = this.interop.on_worker_message;
+        const on_message_from_pthread = this.interop.on_worker_message_from_pthread;
+        const from_pthread = typeof sender_pthread_id === "number";
+        if (from_pthread ? !on_message_from_pthread : !on_message) {
+            jsbb_console.error("GodotJS: dropping a worker message: this engine build has no worker message entry (on_worker_message)");
+            return;
+        }
+
         this.engine.stack.EnterScope();
 
         try {
             const data_sp = this.engine.stack.Push(data);
 
-            if (typeof sender_pthread_id === "number") {
-                this.interop.on_worker_message_from_pthread(sender_pthread_id, data_sp, transfer_id);
+            if (from_pthread) {
+                on_message_from_pthread!(sender_pthread_id as number, data_sp, transfer_id);
             } else {
-                this.interop.on_worker_message(data_sp, transfer_id);
+                on_message!(data_sp, transfer_id);
             }
         } finally {
             this.engine.stack.ExitScope();
