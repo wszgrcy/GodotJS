@@ -1,7 +1,7 @@
 // 脚本类夹具：`.ts` 源文件本身就是脚本，不需要任何编译产物。
 //
 // 这里守住三件事：引擎能按 `.ts` 建出脚本资源并解析出基类、`new` 出来的是真正的引擎对象、
-// 静态 import 与动态 import 拿到的是同一个类。
+// 静态 import / 动态 import / require 三条路拿到的是同一个类。
 //
 // 夹具是 `res://libs/lib-probe.ts`。
 import gd from "godot";
@@ -44,6 +44,11 @@ export default class TestScriptClass extends gd.Node {
             const mod = await import("libs/lib-probe");
             check("动态 import 与静态 import 是同一个模块", mod.default === LibProbe, "两次解析拿到的不是同一个类");
             checkInstantiable("动态 import", mod.default);
+
+            // require 与 import 走同一份模块记录（模块 id 就是资源路径），交回来的必须也是那个类
+            const required = require("libs/lib-probe");
+            check("require 与静态 import 是同一个模块", required.default === LibProbe, "require 拿到的不是同一个类");
+            checkInstantiable("require", required.default);
         } catch (error) {
             // 只报失败。完成信号由 start.ts 统一打，场景用例自己打会让套件提前算作完成。
             reportTestFailure("script-class", error);
