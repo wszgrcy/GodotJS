@@ -572,7 +572,11 @@ void GodotJSScript::load_module_immediately()
         }
 
         // update the default value cache
-        update_exports();
+        // 这里用上面把模块读进来的那份环境，不另要一份：在后台线程（Shadow 环境）上另要一份
+        // 往往要到另一份环境，那份环境里这个模块还没读过，顶层代码会再跑一遍
+#ifdef TOOLS_ENABLED
+        _update_exports(nullptr, env.get());
+#endif
 #ifdef TOOLS_ENABLED
         // temp and tricky workaround to avoid missing doc when showing on inspector the first time after load
         if (DocTools* doc_tools = EditorHelp::get_doc_data())
@@ -599,7 +603,7 @@ PlaceHolderScriptInstance* GodotJSScript::placeholder_instance_create(Object* p_
     }
     PlaceHolderScriptInstance *si = memnew(PlaceHolderScriptInstance(GodotJSScriptLanguage::get_singleton(), Ref<Script>(this), p_this));
     placeholders.insert(si);
-    _update_exports(si);
+    _update_exports(si, nullptr);
     return si;
 #else
     return nullptr;
@@ -619,7 +623,8 @@ void GodotJSScript::update_exports()
     jsb_check(loaded_);
 #ifdef TOOLS_ENABLED
     if (!is_valid()) return;
-    _update_exports(nullptr);
+    jsb::JSEnvironment env(get_path(), true);
+    _update_exports(nullptr, env.get());
 #endif
 }
 
@@ -666,7 +671,7 @@ Variant GodotJSScript::_new(const Variant** p_args, int p_argcount, Callable::Ca
     return owner;
 }
 
-bool GodotJSScript::_update_exports(PlaceHolderScriptInstance* p_instance_to_update)
+bool GodotJSScript::_update_exports(PlaceHolderScriptInstance* p_instance_to_update, jsb::Environment* p_env)
 {
     // do not crash the engine if the script not loaded successfully
     if (!is_valid())
@@ -685,7 +690,10 @@ bool GodotJSScript::_update_exports(PlaceHolderScriptInstance* p_instance_to_upd
         members_cache.clear();
         member_default_values_cache.clear();
 
-        jsb::JSEnvironment env(get_path(), true);
+        // 调用方给了环境就用那一份（就是刚才把本脚本的模块读进来的那份）；
+        // 在后台线程上现要一份环境，要到的往往是另一份，同一份模块会在那份环境里被再执行一遍
+        jsb::JSEnvironment acquired(get_path(), true);
+        jsb::Environment* env = p_env != nullptr ? p_env : acquired.get();
         env->check_internal_state();
 
         jsb::LoadedScript* module = nullptr;
@@ -725,7 +733,7 @@ bool GodotJSScript::_update_exports(PlaceHolderScriptInstance* p_instance_to_upd
         }
     }
 
-    if (base.is_valid() && base->_update_exports(p_instance_to_update))
+    if (base.is_valid() && base->_update_exports(p_instance_to_update, p_env))
     {
         changed = true;
     }

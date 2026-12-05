@@ -43,7 +43,10 @@ namespace jsb
 
         jsb_no_discard bool is_shadow() const { return is_shadow_; }
 
-        jsb::Environment* operator->() { init(); return target_.get(); }
+        /** 取出环境本身；第一次取的时候才真去要（见 init） */
+        jsb::Environment* get() { init(); return target_.get(); }
+
+        jsb::Environment* operator->() { return get(); }
 
         operator std::shared_ptr<jsb::Environment>() { init(); return target_; }
     };

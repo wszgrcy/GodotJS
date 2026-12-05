@@ -49,7 +49,13 @@ private:
 
     Variant _new(const Variant** p_args, int p_argcount, Callable::CallError &r_error);
 
-    bool _update_exports(PlaceHolderScriptInstance *p_instance_to_update);
+    /**
+     * 重算导出属性表与默认值。
+     * @param p_env 已经把本脚本的模块读进来的那份环境；传 nullptr 表示调用方手上没有，
+     *              这里自己现取一份。同一份脚本在一轮装载里只能待在一份环境里，
+     *              中途换环境会让模块被再执行一遍。
+     */
+    bool _update_exports(PlaceHolderScriptInstance *p_instance_to_update, jsb::Environment* p_env);
     void _update_exports_values(List<PropertyInfo>& r_props, HashMap<StringName, Variant>& r_values);
 
 public:

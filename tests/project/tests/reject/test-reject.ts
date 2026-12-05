@@ -165,14 +165,16 @@ export default class TestReject extends gd.Node {
 			} else {
 				const topWhere = loadInBackgroundThread(scanner, "res://tests/reject/shadow-top-leak.ts");
 				expect("Shadow 那次确实在别的线程上读脚本", topWhere.startsWith("loaded on thread "), true);
-				// 只核对报没报出来，不数条数：编辑器构建下同一份脚本会被求值两次，引擎日志里就会出现
-				// 两条一模一样的拒结（各次求值各一条，谁都没多报）。“每条只报一次”由上面主环境那几条负责。
 				expect("Shadow 环境里的漏结报得出来", await waitUntil(() => countEngineLog(UNHANDLED, "jsbrej-shadow-top") >= 1), true);
+				await sleep(300);
+				expect("Shadow 环境里的漏结也只报一次", countEngineLog(UNHANDLED, "jsbrej-shadow-top"), 1);
 
 				// ---- 8. 收尾那几轮不能省：漏结是在收尾的第一轮里才造出来的，也要报出来 ----
 				const microWhere = loadInBackgroundThread(scanner, "res://tests/reject/shadow-micro-leak.ts");
 				expect("收尾第一轮里造出来的那条确实是在别的线程上读的", microWhere.startsWith("loaded on thread "), true);
 				expect("收尾第一轮里造出来的漏结报得出来", await waitUntil(() => countEngineLog(UNHANDLED, "jsbrej-shadow-micro") >= 1), true);
+				await sleep(300);
+				expect("收尾第一轮里造出来的漏结也只报一次", countEngineLog(UNHANDLED, "jsbrej-shadow-micro"), 1);
 			}
 		} catch (error) {
 			reportTestFailure("reject", error);
