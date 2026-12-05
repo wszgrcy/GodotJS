@@ -998,6 +998,14 @@ namespace jsb
     void Environment::forget_module(const StringName& p_module_id)
     {
 #if JSB_WITH_NODE
+        // 这两个入口都从引擎那边进来（热重载、资源刷新），调用方不一定已经进入过 isolate 和上下文：
+        // V8 造句柄要有 HandleScope，没有就直接把进程判死，所以自己把作用域套上。
+        // 同一个 isolate 重复进入是允许的，已经套过的外层不受影响。
+        v8::Isolate::Scope isolate_scope(isolate_);
+        v8::HandleScope handle_scope(isolate_);
+        const v8::Local<v8::Context> context = context_.Get(isolate_);
+        const v8::Context::Scope context_scope(context);
+
         forget_module_via_node(this, p_module_id);
 #else
         jsb_unused(p_module_id);
@@ -1007,6 +1015,12 @@ namespace jsb
     bool Environment::list_required_children(const String& p_module_id, Vector<String>& r_files)
     {
 #if JSB_WITH_NODE
+        // 同上：导出打包时由导出插件调用，那时候引擎这边没有开过任何 V8 作用域。
+        v8::Isolate::Scope isolate_scope(isolate_);
+        v8::HandleScope handle_scope(isolate_);
+        const v8::Local<v8::Context> context = context_.Get(isolate_);
+        const v8::Context::Scope context_scope(context);
+
         return list_module_children_via_node(this, p_module_id, r_files);
 #else
         jsb_unused(p_module_id);
