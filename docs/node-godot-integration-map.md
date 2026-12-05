@@ -35,7 +35,7 @@
 | 11 | Node 包内 C++ 单测 | 7 个文件 / 54 个 TEST_CASE | `tests/jsb/`：`test_jsb_esm_runtime.h` 24、`test_jsb_script_class_name.h` 13、`test_jsb_any_runtime.h` 14、`test_jsb_sarray.h` 3。这些用例拿到的 Environment 就是真的 Node 环境 | `for f in tests/jsb/*.h; do printf "%s %s\n" "$f" "$(grep -c TEST_CASE $f)"; done` |
 | 12 | 集成测试脚本 | 22 个（`.ts`/`.js`） | `tests/project/tests/**`，由 `scripts/test/run-runtime-matrix.mts` 驱动，断言靠输出里的 sentinel 字符串 | `find tests/project/tests -name "*.ts" -o -name "*.js" \| grep -v node_modules \| wc -l` |
 | 13 | CI 运行期验收 | 3 个平台的编译 job | CI 只在 linux / macos / windows 三个 job 里跑 `[jsb]*` 单测（linux 跑两遍：普通构建 + ASan 构建） | `grep -rn "test-case=\"\[jsb\]\*\"" .github/workflows/*.yml` |
-| 14 | 运行时矩阵 | 2 种 | `.github/workflows/test_runtime_matrix.yml:14` = `[host-v8, web-browser]`，都由 `scripts/test/run-runtime-matrix.mts` 执行 | `grep -n "runtime:" .github/workflows/test_runtime_matrix.yml` |
+| 14 | 运行时矩阵 | 2 种 | `.github/workflows/test_runtime_matrix.yml:14` = `[host-node, web-browser]`，都由 `scripts/test/run-runtime-matrix.mts` 执行 | `grep -n "runtime:" .github/workflows/test_runtime_matrix.yml` |
 
 ---
 
@@ -307,7 +307,7 @@ Godot 主循环（每帧）Main::iteration()
 |---|---|---|---|
 | C++ 单测 | `tests/jsb/test_jsb_esm_runtime.h:21`（每个用例都取 `GodotJSScriptLanguage::get_singleton()->get_environment()`）、`tests/jsb/jsb_test_helpers.h:83` | 拿到的就是真 Node 环境。24 个 ESM 用例（含 `:412`、`:436` 的 `package.json` 包边界：明确要求不得越到 GodotJS 自己的 `package.json`）、14 个 runtime 用例、13 个类名用例、3 个 SArray 用例 | `godot --headless --test --test-case="[jsb]*"` |
 | CI 单测 | `.github/workflows/build_linux.yml:172`、`:327`（ASan 版）、`build_macos.yml:200`、`build_windows.yml:185` | 三个平台的构建 job 里跑，linux 还额外在 ASan 下跑一遍 | CI |
-| 运行时矩阵 | `.github/workflows/test_runtime_matrix.yml:14`、`:106`；`scripts/test/run-runtime-matrix.mts` | 两种运行时：`host-v8`（引擎直跑 `tests/project`）、`web-browser`（同一份引擎做 web 导出 + Chrome headless）。`--keep-engine` / `--skip-builds` / `--runtimes` 控制复用 | `pnpm test` |
+| 运行时矩阵 | `.github/workflows/test_runtime_matrix.yml:14`、`:106`；`scripts/test/run-runtime-matrix.mts` | 两种运行时：`host-node`（引擎直跑 `tests/project`）、`web-browser`（同一份引擎做 web 导出 + Chrome headless）。`--keep-engine` / `--skip-builds` / `--runtimes` 控制复用 | `pnpm test` |
 | 定时器时钟 | `tests/project/tests/timer/test-timer-clock.ts:21`（文件头写明"必须跑在 `run-runtime-matrix.mts` 标了 timer clock 的那一步"）、`:158`（重复定时器）、`:178`（卡顿后注册的定时器） | 首帧不把引擎启动耗时灌进定时器轮、延时不提前、`setImmediate` 语义、卡顿后注册的定时器不提前响。裁判是 `Date.now()`，与被测的定时器轮无关 | 矩阵脚本单列一步（`scripts/test/run-runtime-matrix.mts:307`） |
 | worker | `tests/project/tests/worker/test-worker.ts:2`、`:48` | `node:worker_threads` + `parentPort`（`compute.worker.js:5`）真能收发 | project 测试 |
 | ICU / Intl | `tests/project/tests/intl/test-intl.ts:1` | `Intl.*`、`Date.prototype.toLocale*`、`\p{...}` Unicode 正则，逐项 try 包住（ICU 缺失时抛异常不该带走后面的项） | project 测试 |

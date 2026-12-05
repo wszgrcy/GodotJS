@@ -50,8 +50,8 @@ const webBootstrapFailurePatterns = [
 ];
 
 const runtimeAliasMap = new Map<string, string[]>([
-    ["all", ["host-v8", "web-browser"]],
-    ["host", ["host-v8"]],
+    ["all", ["host-node", "web-browser"]],
+    ["host", ["host-node"]],
     ["web", ["web-browser"]],
 ]);
 const selectableRuntimeNames = new Set<string>(runtimeAliasMap.get("all"));
@@ -593,7 +593,7 @@ class CdpPipeClient {
     }
 }
 
-async function runWebProject(label: string, hostV8BinaryPath: string, templatePath: string, runtimeName: string): Promise<void> {
+async function runWebProject(label: string, hostNodeBinaryPath: string, templatePath: string, runtimeName: string): Promise<void> {
     const exportDir = join(testsBinDir, `${runtimeName}-export`);
 
     rmSync(exportDir, { recursive: true, force: true });
@@ -603,7 +603,7 @@ async function runWebProject(label: string, hostV8BinaryPath: string, templatePa
     const restorePreset = generateWebExportPreset(templatePath, exportPath);
 
     try {
-        runCommand(`${label} export`, hostV8BinaryPath, ["--headless", "--path", projectPath, "--export-debug", "Web", exportPath], {
+        runCommand(`${label} export`, hostNodeBinaryPath, ["--headless", "--path", projectPath, "--export-debug", "Web", exportPath], {
             cwd: projectPath,
         });
     } finally {
@@ -958,15 +958,15 @@ async function main(): Promise<void> {
 
     const needsWebBrowser = isRuntimeSelected("web-browser");
     const needsAnyWeb = needsWebBrowser;
-    const needsHostV8 = isRuntimeSelected("host-v8") || needsAnyWeb;
+    const needsHostNode = isRuntimeSelected("host-node") || needsAnyWeb;
 
     runCommand("build tests/project TS", "pnpm", ["-C", projectPath, "build"], { cwd: moduleRoot });
 
-    const hostV8Binary = needsHostV8 ? buildHostRuntime("v8") : null;
+    const hostNodeBinary = needsHostNode ? buildHostRuntime("node") : null;
     const webBrowserTemplate = needsWebBrowser ? buildWebRuntime("browser") : null;
 
     const hostRuns = [
-        ...(isRuntimeSelected("host-v8") && hostV8Binary ? [{ runtime: "host-v8", binary: hostV8Binary }] : []),
+        ...(isRuntimeSelected("host-node") && hostNodeBinary ? [{ runtime: "host-node", binary: hostNodeBinary }] : []),
     ];
 
     for (const run of hostRuns) {
@@ -984,12 +984,12 @@ async function main(): Promise<void> {
 
     for (const run of webRuns) {
         try {
-            if (!hostV8Binary) {
-                results.push({ runtime: run.runtime, status: "FAIL", error: "web runtime execution requires host-v8 binary" });
+            if (!hostNodeBinary) {
+                results.push({ runtime: run.runtime, status: "FAIL", error: "web runtime execution requires host-node binary" });
                 return;
             }
 
-            await runWebProject(run.runtime, hostV8Binary, run.template, run.runtime);
+            await runWebProject(run.runtime, hostNodeBinary, run.template, run.runtime);
 
             results.push({ runtime: run.runtime, status: "PASS" });
         } catch (error) {
