@@ -225,10 +225,9 @@ namespace jsb {
             // 就由 Node 自己说“require 不了”），同一个模块再读一次也报同一个错
             const v8::Local<v8::Value> error_value = read_field(isolate, context, result, "error_value");
             if (!error_value.IsEmpty() && !error_value->IsUndefined()) {
-                // Node 把模块求值的失败先做成一个被 reject 的 promise，再由 require 把这个 reject 换成抛出的异常。
-                // 那个 promise 不会有人再去接（Node 自己也只是把它换成异常），不勾掉的话，
-                // 帧末会把同一个异常当成未处理的 Promise 拒结再报一次。
-                p_env->drop_promise_rejection(error_value);
+                // 模块求值的失败由 Node 先做成一个被 reject 的 promise，再由 require 把它换成抛出的异常。
+                // “这条拒结已经被换成异常交给调用方了”也是 Node 自己记的账（它给那个 promise 接上了处理），
+                // 所以这里只需要把异常丢回去，不需要再做什么勾销。
                 isolate->ThrowException(error_value);
             } else {
                 impl::Helper::throw_error(isolate, jsb_format("GodotJS: failed to load module '%s'", p_specifier));

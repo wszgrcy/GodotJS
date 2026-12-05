@@ -36,6 +36,40 @@ namespace jsb
             // 进程共用的 libuv 循环（就是 uv_default_loop），只有主线程用得上
             uv_loop_t* shared_loop() { return uv_default_loop(); }
 
+            // 报错文本：递过来的一般是个 Error，能拿到 stack 就报 stack，信息量更大
+            String describe_error(v8::Isolate* isolate, v8::Local<v8::Context> context, v8::Local<v8::Value> p_value)
+            {
+                v8::Local<v8::Value> stack;
+                if (p_value->IsObject() &&
+                        p_value.As<v8::Object>()->Get(context, Helper::new_string_ascii(isolate, "stack")).ToLocal(&stack) &&
+                        !stack->IsUndefined())
+                {
+                    return Helper::to_string_without_side_effect(isolate, stack);
+                }
+                return Helper::to_string_without_side_effect(isolate, p_value);
+            }
+
+            // 这个事件上有几方在听（含 GodotJS 自己挂的那一份）。读不到就按 1 处理：
+            // 宁可多报一条，也不能把错吞掉。
+            int count_process_listeners(v8::Isolate* isolate, v8::Local<v8::Context> context, const char* p_event)
+            {
+                v8::Local<v8::Value> process_value;
+                v8::Local<v8::Value> listener_count;
+                v8::Local<v8::Value> result;
+                v8::Local<v8::Value> event_name = Helper::new_string_ascii(isolate, p_event);
+
+                if (!context->Global()->Get(context, Helper::new_string_ascii(isolate, "process")).ToLocal(&process_value) ||
+                        !process_value->IsObject() ||
+                        !process_value.As<v8::Object>()->Get(context, Helper::new_string_ascii(isolate, "listenerCount")).ToLocal(&listener_count) ||
+                        !listener_count->IsFunction() ||
+                        !listener_count.As<v8::Function>()->Call(context, process_value, 1, &event_name).ToLocal(&result) ||
+                        !result->IsNumber())
+                {
+                    return 1;
+                }
+                return (int) result.As<v8::Number>()->Value();
+            }
+
             // Node 默认把“没接住的异常”直接当成结杛：写一段报错然后把进程结束掉。游艺不该被
             // 一个回调里抛出的小错误带走，所以这里挂一个只写日志的处理：错误还是进引擎日志，
             // 进程继续跑（跟 V8 模式下“报错不杀进程”的表现一致）。
@@ -52,23 +86,56 @@ namespace jsb
                     return;
                 }
 
-                // 递过来的一般是个 Error；能拿到 stack 就报 stack，信息量更大。
-                v8::Local<v8::Value> error = p_info[0];
-                v8::Local<v8::Value> stack;
-                if (error->IsObject() &&
-                        error.As<v8::Object>()->Get(context, Helper::new_string_ascii(isolate, "stack")).ToLocal(&stack) &&
-                        !stack->IsUndefined())
-                {
-                    error = stack;
-                }
-
                 JSB_LOG(Error,
                     "node: an exception was not caught by any callback; it was logged instead of ending the process: %s",
-                    Helper::to_string_without_side_effect(isolate, error));
+                    describe_error(isolate, context, p_info[0]));
             }
 
-            // 把上面那个处理挂到 process 上。挂不上就当没这事（Node 自己的默认行为）。
-            void install_uncaught_exception_handler(v8::Isolate* isolate, v8::Local<v8::Context> context)
+            // Node 判定出“这条 Promise 拒结到这一步还是没人接”之后，会在 process 上发 unhandledRejection。
+            // GodotJS 挂这一份只管两件事：
+            // - 事件有人听，Node 就不走它默认那条“打 warning + 升级成未捕获异常”的路，游戏进程不会被一条
+            //   没人接的拒结带走；拒结的判定时机、算不算未处理、rejectionHandled 这些仍旧全部由 Node 决定。
+            // - 用户没挂自己的监听器时，把原因写进引擎的错误日志。用户挂了就是它自己在处理这件事，这里让位不刷。
+            void ReportUnhandledRejection(const v8::FunctionCallbackInfo<v8::Value>& p_info)
+            {
+                v8::Isolate* isolate = p_info.GetIsolate();
+                const v8::HandleScope scope(isolate);
+                const v8::Local<v8::Context> context = isolate->GetCurrentContext();
+
+                if (context.IsEmpty() || p_info.Length() == 0)
+                {
+                    return;
+                }
+                if (count_process_listeners(isolate, context, "unhandledRejection") > 1)
+                {
+                    return;
+                }
+
+                JSB_LOG(Error, "node: unhandled promise rejection: %s",
+                    describe_error(isolate, context, p_info[0]));
+            }
+
+            // Node 发现“一条拒结后来才被接住”时，没人听 rejectionHandled 就自己往标准错误上补一句
+            // PromiseRejectionHandledWarning，那句绕开了引擎的日志通道。这里挂一份监听把它接住，
+            // 只在详细日志里记一笔；要不要把它当成一件事报告，由用户脚本自己挂监听决定。
+            void ReportLateHandledRejection(const v8::FunctionCallbackInfo<v8::Value>& p_info)
+            {
+                v8::Isolate* isolate = p_info.GetIsolate();
+                const v8::HandleScope scope(isolate);
+                const v8::Local<v8::Context> context = isolate->GetCurrentContext();
+
+                if (context.IsEmpty() || p_info.Length() == 0)
+                {
+                    return;
+                }
+
+                JSB_LOG(Debug, "node: a promise rejection was handled only after it was reported: %s",
+                    describe_error(isolate, context, p_info[0]));
+            }
+
+            // 把一个原生函数挂成 process 上的事件监听器。挂不上就当没这事（Node 自己的默认行为还在）。
+            void add_process_listener(v8::Isolate* isolate, v8::Local<v8::Context> context, const char* p_event,
+                v8::FunctionCallback p_callback)
             {
                 v8::Local<v8::Value> process_value;
                 v8::Local<v8::Value> on_value;
@@ -78,13 +145,13 @@ namespace jsb
                         !process_value->IsObject() ||
                         !process_value.As<v8::Object>()->Get(context, Helper::new_string_ascii(isolate, "on")).ToLocal(&on_value) ||
                         !on_value->IsFunction() ||
-                        !v8::Function::New(context, ReportUncaughtException).ToLocal(&handler))
+                        !v8::Function::New(context, p_callback).ToLocal(&handler))
                 {
-                    JSB_LOG(Verbose, "node: the uncaught exception handler was not installed");
+                    JSB_LOG(Verbose, "node: the '%s' listener was not installed", p_event);
                     return;
                 }
 
-                v8::Local<v8::Value> argv[] = { Helper::new_string_ascii(isolate, "uncaughtException"), handler.As<v8::Value>() };
+                v8::Local<v8::Value> argv[] = { Helper::new_string_ascii(isolate, p_event), handler.As<v8::Value>() };
                 v8::Local<v8::Value> ignored;
                 on_value.As<v8::Function>()->Call(context, process_value, 2, argv).ToLocal(&ignored);
             }
@@ -275,7 +342,9 @@ namespace jsb
                     return false;
                 }
 
-                install_uncaught_exception_handler(isolate, context);
+                add_process_listener(isolate, context, "uncaughtException", ReportUncaughtException);
+                add_process_listener(isolate, context, "unhandledRejection", ReportUnhandledRejection);
+                add_process_listener(isolate, context, "rejectionHandled", ReportLateHandledRejection);
             }
 
             drain(state, isolate);
@@ -350,7 +419,7 @@ namespace jsb
 
         void Node::pump(NodeState* state, v8::Isolate* isolate, const v8::Global<v8::Context>& context)
         {
-            if (!state || context.IsEmpty())
+            if (!state || !state->env || context.IsEmpty())
             {
                 return;
             }
@@ -359,14 +428,23 @@ namespace jsb
             v8::HandleScope handle_scope(isolate);
             v8::Context::Scope context_scope(context.Get(isolate));
 
-            // Node 没有“只跑一轮就返回”的官方接口，这里是自己拼的：libuv 转一轮，
-            // 再把 node 线程池做完的后台任务取回来。少任何一步都会有东西不兑现。
-            uv_run(state->loop, UV_RUN_NOWAIT);
-            platform()->DrainTasks(isolate);
+            // Node 没有“只跑一轮就返回”的官方接口，这里是自己拼的。外面套的这层回调作用域是重点：
+            // Node 把“清微任务、把 process 的 tick 队列跑一遍（未处理拒结的判定就排在里面）”都放在
+            // 一次回调结束时的收尾里（node::CallbackScope 析构时做的）。这一步平时是 node 自己的定时器、
+            // setImmediate 的回调顺手带出来的，一份环境当时并没有 node 定时器在跑就永远轮不到它：
+            // 后台线程上那份 Shadow 环境、或者一时没人起定时器的空闲环境，await 之后的那半段与
+            // 到最终没人接的拒结就会一直压着不出声。套上这层，每轮都把这两样收干净。
+            {
+                const node::CallbackScope turn(state->env, context.Get(isolate)->Global(), { 0, 0 });
 
-            // Node 把微任务改成了“只有显式喊一声才跑”，await 之后的那半段就排在微任务队列里。
-            // 所以每帧必须自己清一次队列，否则 await 永远接不上。
-            isolate->PerformMicrotaskCheckpoint();
+                // libuv 转一轮：node 的定时器、异步 IO 排在它那一轮里；再把线程池做完的后台任务取回来。
+                uv_run(state->loop, UV_RUN_NOWAIT);
+                platform()->DrainTasks(isolate);
+
+                // Node 把微任务改成了“只有显式喊一声才跑”，await 之后的那半段就排在微任务队列里。
+                // 所以每轮必须自己清一次队列，否则 await 永远接不上。
+                isolate->PerformMicrotaskCheckpoint();
+            }
         }
 
         v8::Local<v8::Function> Node::get_require(NodeState* state, v8::Isolate* isolate)

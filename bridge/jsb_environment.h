@@ -536,19 +536,12 @@ namespace jsb
         void update();
 
         /// 替这个环境走一帧：把排着的东西全清一遍（node 的 libuv 循环与线程池任务、微任务、
-        /// 到期的定时器，以及报一报还没人接的 Promise 拒结）。
+        /// process 的 tick 队列、到期的定时器）。哪条 Promise 拒结到最终都没人接，由 node 在
+        /// 这一帧里自己判、自己发 process 事件，这里不再管。
         /// 主环境每帧由 ScriptLanguage 叫一次；Shadow 跑在编辑器后台线程上，没有帧循环，
-        /// 由调用方每用完一次叫一次（见 jsb::JSEnvironment）。
+        /// 由调用方每用完一次叫一次（见 jsb::JSEnvironment）；环境收摊前也要再叫一次，
+        /// 把最后一批拒结交出去。
         void advance_one_frame();
-
-        /// 记下一条「reject 时还没人接」的 Promise，等 `update()` 时再判要不要报。
-        void note_promise_rejection(v8::Local<v8::Promise> p_promise, v8::Local<v8::Value> p_reason);
-
-        /// 放弃报这条拒绝：它的值已经被当成异常抛给脚本了（见 `require_module_via_node`）。
-        void drop_promise_rejection(const v8::Local<v8::Value>& p_reason);
-
-        /// 报掉还攒着、到现在仍然没人接的拒绝。帧末调用。
-        void report_pending_rejections();
 
         /// 已经流逝、但还没喂进定时器轮的时间（毫秒）。武装定时器时用它补首次延时。
         uint64_t timer_clock_pending_msec() const;
@@ -628,15 +621,6 @@ namespace jsb
         static std::shared_ptr<Environment> _access();
 
     private:
-        /// reject 时没人接的 Promise，等到帧末再判它到底有没有人接。
-        struct PendingPromiseRejection
-        {
-            v8::Global<v8::Value> promise;
-            v8::Global<v8::Value> reason;
-        };
-
-        std::vector<PendingPromiseRejection> pending_rejections_;
-
         void exec_async_calls();
         void exec_async_call(AsyncCall::Type p_type, void* p_binding);
 
