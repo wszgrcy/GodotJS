@@ -32,7 +32,7 @@
 | 8 | 业务代码显式用到的 `node:` 模块 | 6 个 | `node:fs`、`node:path`、`node:http`、`node:url`、`node:child_process`、`node:worker_threads`（只在测试脚本和构建脚本里） | `grep -rhoE "['\"]node:[a-z_]+" --include=*.ts --include=*.mts --include=*.js --include=*.mjs --exclude-dir=node_modules --exclude-dir=node --exclude-dir=out . \| sort -u` |
 | 9 | 新增设置 | 12 条项目级 + 8 条编辑器 | `internal/jsb_settings.cpp`：12 条 `kRt*`（8 条运行期 + 4 条导出期，都用 `_GLOBAL_DEF`），8 条 `kEd*`（用 `_EDITOR_DEF`）；调试器端口在两边各一份（运行期 9229 / 编辑器 9230） | `grep -c "static constexpr char kRt" internal/jsb_settings.cpp`；`grep -c "static constexpr char kEd" internal/jsb_settings.cpp` |
 | 10 | 平台差异开关 | 2 组 | `JSB_WITH_NODE`（桌面/移动）、`JSB_WITH_WEB`（浏览器导出）。调试口不算开关，Node 自带 | `grep -n "JSB_WITH_NODE\|JSB_WITH_WEB" SCsub` |
-| 11 | Node 包内 C++ 单测 | 7 个文件 / 54 个 TEST_CASE | `tests/jsb/`：`test_jsb_esm_runtime.h` 24、`test_jsb_script_class_name.h` 13、`test_jsb_any_runtime.h` 14、`test_jsb_sarray.h` 3。这些用例拿到的 Environment 就是真的 Node 环境 | `for f in tests/jsb/*.h; do printf "%s %s\n" "$f" "$(grep -c TEST_CASE $f)"; done` |
+| 11 | Node 包内 C++ 单测 | 5 个文件 / 29 个 TEST_CASE | `tests/jsb/`：`test_jsb_any_runtime.h` 13、`test_jsb_script_class_name.h` 13（都是 `[jsb]` 前缀）、`test_jsb_sarray.h` 3（前缀是 `[jsb.internal]`，`--test-case="[jsb]*"` 筛不进去）；`test_jsb_node_runtime.h` 与 `jsb_test_helpers.h` 里没有用例。这些用例拿到的 Environment 就是真的 Node 环境 | `for f in tests/jsb/*.h; do printf "%s %s\n" "$f" "$(grep -c TEST_CASE $f)"; done` |
 | 12 | 集成测试脚本 | 22 个（`.ts`/`.js`） | `tests/project/tests/**`，由 `scripts/test/run-runtime-matrix.mts` 驱动，断言靠输出里的 sentinel 字符串 | `find tests/project/tests -name "*.ts" -o -name "*.js" \| grep -v node_modules \| wc -l` |
 | 13 | CI 运行期验收 | 3 个平台的编译 job | CI 只在 linux / macos / windows 三个 job 里跑 `[jsb]*` 单测（linux 跑两遍：普通构建 + ASan 构建） | `grep -rn "test-case=\"\[jsb\]\*\"" .github/workflows/*.yml` |
 | 14 | 运行时矩阵 | 2 种 | `.github/workflows/test_runtime_matrix.yml:14` = `[host-node, web-browser]`，都由 `scripts/test/run-runtime-matrix.mts` 执行 | `grep -n "runtime:" .github/workflows/test_runtime_matrix.yml` |
@@ -305,8 +305,8 @@ Godot 主循环（每帧）Main::iteration()
 
 | 层 | 位置 | 覆盖什么 | 怎么跑 |
 |---|---|---|---|
-| C++ 单测 | `tests/jsb/test_jsb_esm_runtime.h:21`（每个用例都取 `GodotJSScriptLanguage::get_singleton()->get_environment()`）、`tests/jsb/jsb_test_helpers.h:83` | 拿到的就是真 Node 环境。24 个 ESM 用例（含 `:412`、`:436` 的 `package.json` 包边界：明确要求不得越到 GodotJS 自己的 `package.json`）、14 个 runtime 用例、13 个类名用例、3 个 SArray 用例 | `godot --headless --test --test-case="[jsb]*"` |
-| CI 单测 | `.github/workflows/build_linux.yml:172`、`:327`（ASan 版）、`build_macos.yml:200`、`build_windows.yml:185` | 三个平台的构建 job 里跑，linux 还额外在 ASan 下跑一遍 | CI |
+| C++ 单测 | `tests/jsb/test_jsb_any_runtime.h:161`（自建 isolate 那条：走 `impl::Node::create_isolate`，不在 Node platform 上登记的 isolate 建不出来）、`tests/jsb/jsb_test_helpers.h:118`（`GodotJSScriptLanguageIniter` 把 `tests/project` 装成运行现场，路径按引擎根目录 / 模块目录两种布局找） | 拿到的就是真 Node 环境。`--test-case="[jsb]*"` 命中 26 条：运行期与类系统 13 条、脚本类名 13 条；另有 3 条 `[jsb.internal]` 的 SArray 用例不在筛选里。CI 在跑之前先 `pnpm install` + `pnpm build`（装依赖、生成类型、类型检查） | 在引擎根目录或模块目录下：`<godot 二进制> --headless --test --test-case="[jsb]*"` |
+| CI 单测 | `.github/workflows/build_linux.yml:163`、`:313`（ASan 版）、`build_macos.yml:192`、`build_windows.yml:177` | 三个平台的构建 job 里跑，linux 还额外在 ASan 下跑一遍 | CI |
 | 运行时矩阵 | `.github/workflows/test_runtime_matrix.yml:14`、`:106`；`scripts/test/run-runtime-matrix.mts` | 两种运行时：`host-node`（引擎直跑 `tests/project`）、`web-browser`（同一份引擎做 web 导出 + Chrome headless）。`--keep-engine` / `--skip-builds` / `--runtimes` 控制复用 | `pnpm test` |
 | 定时器时钟 | `tests/project/tests/timer/test-timer-clock.ts:21`（文件头写明"必须跑在 `run-runtime-matrix.mts` 标了 timer clock 的那一步"）、`:158`（重复定时器）、`:178`（卡顿后注册的定时器） | 首帧不把引擎启动耗时灌进定时器轮、延时不提前、`setImmediate` 语义、卡顿后注册的定时器不提前响。裁判是 `Date.now()`，与被测的定时器轮无关 | 矩阵脚本单列一步（`scripts/test/run-runtime-matrix.mts:307`） |
 | worker | `tests/project/tests/worker/test-worker.ts:2`、`:48` | `node:worker_threads` + `parentPort`（`compute.worker.js:5`）真能收发 | project 测试 |
@@ -360,8 +360,10 @@ Godot 主循环（每帧）Main::iteration()
    （`bridge/jsb_native_esm_resolver.cpp:197`、`:206`），但 `res://package.json` 与
    `user://package.json` 被特判为"不算包边界"（`:209`、`:210`）——因为 GodotJS 自己那份是
    CommonJS，不跳过的话业务工程根目录一个 `"type": "module"` 就把所有 `.js` 全变成 ES 模块。
-   这条规则只由 `tests/jsb/test_jsb_esm_runtime.h:412`（自带的 package.json 声明 module）与
-   `:436`（工程根模块的相对 import）两条用例兜着。
+   这条规则原先由 `tests/jsb/test_jsb_esm_runtime.h:412`（自带的 package.json 声明 module）与
+   `:436`（工程根模块的相对 import）两条用例兜着，那两条随着原生 ESM 解析器一起删了；
+   现在盖到的是 `tests/project/tests/node-loader/test-node-loader.js:128`、`:230`、`:233`
+   （按最近的 package.json 判 `.js` 算不算 ES 模块），根目录那份被特判跳过这件事没有用例。
 9. **`ICU` 归谁，代码与 CI 的说法不一致。**
    代码注释说 Node 的 ICU 编在库里、运行时不需要 `icudtl.dat`（`impl/v8/jsb_v8_global_init.h:16`），
    但 CI 仍然把 `icudtl.dat` 拷到二进制旁边，注释写的是"引擎启动时在自己旁边找 icudtl.dat，
