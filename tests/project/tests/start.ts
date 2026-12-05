@@ -26,6 +26,7 @@ export default class Start extends gd.Node {
                 "res://tests/node-loader/NodeLoader.tscn",
                 "res://tests/shadow/Shadow.tscn",
                 "res://tests/worker/Worker.tscn",
+                "res://tests/reject/Reject.tscn",
             ];
 
             for (const scene of scenes) {

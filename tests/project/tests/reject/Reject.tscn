@@ -1,0 +1,10 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://tests/reject/test-reject.ts" id="1_reject"]
+[ext_resource type="Script" path="res://tests/reject/scan-reject.gd" id="2_scan"]
+
+[node name="Reject" type="Node"]
+script = ExtResource("1_reject")
+
+[node name="Scanner" type="Node" parent="."]
+script = ExtResource("2_scan")

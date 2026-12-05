@@ -28,6 +28,11 @@ _Config="*res://tests/singleton/config-singleton.ts"
 ; 当真依赖用不合适（node_modules 靠 pnpm install 装，不入库），所以登记成一条说明符的搜索路径
 runtime/core/additional_search_paths=PackedStringArray("res://pkg-fixtures")
 
+[debug]
+
+; 拒结用例靠引擎写到 user://logs/ 下的那份日志数“报了几次”，把它显式开着，不让它跟着平台默认值变
+file_logging/enable_file_logging=true
+
 [input]
 
 test_input_action={
