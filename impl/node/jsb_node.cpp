@@ -400,6 +400,82 @@ namespace jsb
                     Node::platform()->DrainTasks(isolate);
                 }
             }
+
+            // uv_listen 需要一个“有人连进来”的回调；探测用不上它（探完就关），给个空的。
+            void ignore_incoming(uv_stream_t* p_stream, int p_status)
+            {
+                jsb_unused(p_stream);
+                jsb_unused(p_status);
+            }
+
+            // 试一下 127.0.0.1:<p_port> 能不能被本进程拿来监听。返回 0 = 端口空着；返回负的 libuv
+            // 错误码 = 绑不上（端口已被别人占住）。做法与 Node 开调试口时完全一致：uv_tcp_bind 不带
+            // 端口复用标记，然同 backlog(511) 走一次 uv_listen。
+            // 这一步为什么必须 listen：libuv 把 bind 碰到的 EADDRINUSE 先存在句柄上（delayed_error）、
+            // 到 uv_listen 时才交出（uv 1.52.1，deps/uv/src/unix/tcp.c 的 uv__tcp_bind），只绑一下是问不出来的。
+            // Node 的 inspector.open() 不把这个失败带回来：端口被占时它只往 stderr 打一行
+            // 「Starting inspector on ... failed」就继续跑，isListening() 与 url() 照样报“开着”，
+            // 调试口其实不在。要判断有没有真绑上，只能自己从端口这一侧确认。
+            int try_debugger_port(uint16_t p_port)
+            {
+                uv_loop_t loop;
+                if (uv_loop_init(&loop) != 0)
+                {
+                    // 连循环都建不出来就没法判断，当端口空着放行：下面“开完之后再看一眼端口”会兜住。
+                    return 0;
+                }
+
+                uv_tcp_t probe;
+                if (uv_tcp_init(&loop, &probe) != 0)
+                {
+                    uv_loop_close(&loop);
+                    return 0;
+                }
+
+                sockaddr_in address;
+                uv_ip4_addr("127.0.0.1", (int) p_port, &address);
+                int err = uv_tcp_bind(&probe, reinterpret_cast<const sockaddr*>(&address), 0);
+                if (err == 0)
+                {
+                    // 511 就是 Node 开调试口时用的 backlog。
+                    err = uv_listen(reinterpret_cast<uv_stream_t*>(&probe), 511, ignore_incoming);
+                }
+
+                // 句柄要等循环转一轮才真正释放，不然 uv_loop_close 会失败（与 pump() 收尾同样的写法）。
+                uv_close(reinterpret_cast<uv_handle_t*>(&probe), [](uv_handle_t* p_handle) { jsb_unused(p_handle); });
+                for (int index = 0; index < 16 && uv_run(&loop, UV_RUN_NOWAIT) != 0; index++) {}
+                uv_loop_close(&loop);
+
+                return err;
+            }
+
+            // 跑一段脚本并把结果当字符串取回来（脚本返回 undefined 或 null 时给空串）。跑不起来返回 false。
+            bool run_script_as_string(v8::Isolate* isolate, v8::Local<v8::Context> context, const char* p_code,
+                String& r_result)
+            {
+                v8::Local<v8::String> source;
+                if (v8::String::NewFromUtf8(isolate, p_code).ToLocal(&source) == false)
+                {
+                    return false;
+                }
+
+                v8::Local<v8::Script> script;
+                if (v8::Script::Compile(context, source).ToLocal(&script) == false)
+                {
+                    return false;
+                }
+
+                v8::Local<v8::Value> result;
+                if (script->Run(context).ToLocal(&result) == false)
+                {
+                    return false;
+                }
+
+                r_result = (result->IsUndefined() || result->IsNull())
+                    ? String()
+                    : Helper::to_string_without_side_effect(isolate, result);
+                return true;
+            }
         }
 
         bool Node::initialize()
@@ -682,10 +758,29 @@ namespace jsb
         }
 
         bool Node::open_devtools(NodeState* state, v8::Isolate* isolate, v8::Local<v8::Context> context,
-            uint16_t p_port, bool p_wait)
+            uint16_t p_port, bool p_wait, String& r_error)
         {
+            r_error.clear();
+
             if (state == nullptr || state->env == nullptr)
             {
+                r_error = "this environment has no Node runtime, there is no debugger to open";
+                return false;
+            }
+
+            if (p_port == 0)
+            {
+                r_error = "no debugger port was requested";
+                return false;
+            }
+
+            // 先确认端口现在归本进程用。端口已被别的进程占住时根本不要去叫 Node 开：那样 Node 只会
+            // 打一行自己的失败信息然后当没事发生，这个端口上监听的是别人的调试口。
+            const int busy = try_debugger_port(p_port);
+            if (busy != 0)
+            {
+                r_error = vformat("127.0.0.1:%d is already in use by another process (%s), the debugger is not started",
+                    (int) p_port, String::utf8(uv_strerror(busy)));
                 return false;
             }
 
@@ -694,19 +789,21 @@ namespace jsb
             v8::TryCatch try_catch(isolate);
 
             // process.getBuiltinModule 是 node 公开的拿内置模块的入口，不要求当前在模块作用域里。
+            // 这里只叫 open，不等前端连上来（p_wait 那一步挪到端口核对之后），否则核对要等到前端连上才做得完。
             const String code = String("process.getBuiltinModule('node:inspector').open(") + itos((int) p_port) +
-                String(", '127.0.0.1', ") + (p_wait ? "true" : "false") + String(");");
+                String(", '127.0.0.1');");
 
             v8::Local<v8::String> source;
             if (v8::String::NewFromUtf8(isolate, code.utf8().get_data()).ToLocal(&source) == false)
             {
+                r_error = vformat("cannot compile the debugger switch for port %d", (int) p_port);
                 return false;
             }
 
             v8::Local<v8::Script> script;
             if (v8::Script::Compile(context, source).ToLocal(&script) == false)
             {
-                JSB_LOG(Error, "node: cannot compile the debugger switch");
+                r_error = vformat("cannot compile the debugger switch for port %d", (int) p_port);
                 return false;
             }
 
@@ -720,11 +817,41 @@ namespace jsb
                     v8::String::Utf8Value utf8(isolate, detail->Get());
                     message = String::utf8(*utf8);
                 }
-                JSB_LOG(Error, "node: cannot open the debugger port %d: %s", (int) p_port, message.utf8().get_data());
+                r_error = vformat("node refused to open the debugger port %d: %s", (int) p_port, message.utf8().get_data());
                 return false;
             }
 
-            JSB_LOG(Log, "node: DevTools listens on ws://127.0.0.1:%d", (int) p_port);
+            // Node 说它开了，还得端口这一侧认账：这回必须绑不上（说明端口上真有人在监听）。
+            // Node 那份 io_ 在绑定失败时也照样建得出来，open() 与 url() 都分不出真假，只有端口骗不了人。
+            if (try_debugger_port(p_port) == 0)
+            {
+                r_error = vformat("node reported the debugger as open, but nothing is listening on 127.0.0.1:%d", (int) p_port);
+                return false;
+            }
+
+            // 日志里的地址取 Node 自己报的那一份：它才是实际生效的地址（可能带调试目标编号，端口也可能被 Node 换掉）。
+            String ws_url;
+            if (!run_script_as_string(isolate, context,
+                    "process.getBuiltinModule('node:inspector').url() || ''", ws_url) ||
+                    ws_url.is_empty())
+            {
+                r_error = vformat("the debugger on 127.0.0.1:%d did not report its own address", (int) p_port);
+                return false;
+            }
+
+            if (p_wait)
+            {
+                // 等到前端连上来才往下走：这是项目设置里 wait_for_debugger 的语义。
+                String ignored_result;
+                if (!run_script_as_string(isolate, context,
+                        "process.getBuiltinModule('node:inspector').waitForDebugger(); ''", ignored_result))
+                {
+                    r_error = vformat("the debugger on 127.0.0.1:%d did not wait for a client as requested", (int) p_port);
+                    return false;
+                }
+            }
+
+            JSB_LOG(Log, "node: DevTools listens on %s", ws_url.utf8().get_data());
             return true;
         }
     }

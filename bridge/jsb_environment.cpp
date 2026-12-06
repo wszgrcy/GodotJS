@@ -1024,11 +1024,15 @@ namespace jsb
         {
             JSB_HANDLE_SCOPE(isolate_);
 
+            String reason;
             if (impl::Node::open_devtools(node_, isolate_, context_.Get(isolate_), p_port,
-                    internal::Settings::get_wait_for_debugger()))
+                    internal::Settings::get_wait_for_debugger(), reason))
             {
                 return;
             }
+
+            // 没真绑上就不报成功：调试口没开成不影响游戏跑，但用调试器的人得知道它不在、以及为什么不在。
+            JSB_LOG(Warning, "node: the debugger did not start: %s", reason.utf8().get_data());
         }
 #endif
         // 调试口是 node 自带的，没 node 环境就没得开。
