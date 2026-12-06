@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, Server as HttpServer } from "node:http";
-import { basename, dirname, extname, join, resolve } from "node:path";
+import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
@@ -410,6 +410,8 @@ function runHostProject(label: string, binaryPath: string) {
         cwd: projectPath,
     });
 
+    checkGeneratedTypeScriptDeclarations(`${label} generate-types`);
+
     const output = runCommand(
         `${label} run`,
         binaryPath,
@@ -437,6 +439,300 @@ function runHostProject(label: string, binaryPath: string) {
     );
 
     assertProjectRunPassed(`${label} timer clock`, timerOutput);
+
+    // 调试通道：调试客户端一连上就会拖慢同进程里的脚本装载，而后台线程装载脚本的用例（top-level、
+    // reject）也在同一轮里跑，两件事挤一个进程会互相拖累，所以单独起一个进程测。
+    const debugOutput = runCommand(
+        `${label} debug channel`,
+        binaryPath,
+        ["--audio-driver", "Dummy", "--headless", "--path", projectPath, "res://tests/debug/Debug.tscn"],
+        { cwd: projectPath }
+    );
+
+    assertProjectRunPassed(`${label} debug channel`, debugOutput);
+}
+
+/**
+ * 类型生成：`--generate-types` 真把引擎的 API 声明写出来了没有。
+ *
+ * 只看退出码不够：写不出文件引擎也不报错，工程里只会被一份空声明坑到编译阶段。
+ * 声明按大小拆成好几份 godotN.gen.d.ts，再加上 jsb.runtime.gen.d.ts，所以把生成的几份合起来查。
+ */
+function checkGeneratedTypeScriptDeclarations(label: string) {
+    const typingsDir = join(projectPath, "typings");
+    const generated = existsSync(typingsDir)
+        ? readdirSync(typingsDir).filter((name) => name.endsWith(".gen.d.ts"))
+        : [];
+
+    if (generated.length === 0) {
+        throw new Error(`${label} 没在 ${typingsDir} 里留下任何 .gen.d.ts 声明文件`);
+    }
+
+    const text = generated.map((name) => readFileSync(join(typingsDir, name), "utf-8")).join("\n");
+
+    for (const needle of [
+        'declare module "godot"',
+        "class SceneTree extends",
+        'declare module "godot.annotations"',
+    ]) {
+        if (!text.includes(needle)) {
+            throw new Error(`${label} 生成的声明里找不到 ${needle}（生成文件：${generated.join(", ")}）`);
+        }
+    }
+
+    console.log(`${label}: 生成了 ${String(generated.length)} 份类型声明`);
+}
+
+/** 桌面导出用的预设：只要一个 .pck，不需要装导出模板（模板是拿来生成可执行文件的） */
+function generateDesktopExportPreset(exportPath: string) {
+    const presetPath = join(projectPath, "export_presets.cfg");
+    const previous = existsSync(presetPath) ? readFileSync(presetPath, "utf-8") : null;
+    const normalizedExportPath = exportPath.replaceAll("\\", "/");
+    const content = `[preset.0]
+
+name="DesktopPack"
+platform="Linux"
+runnable=true
+export_filter="all_resources"
+include_filter=""
+exclude_filter=""
+export_path="${normalizedExportPath}"
+script_export_mode=2
+encryption_include_filters=""
+encryption_exclude_filters=""
+encrypt_pck=false
+encrypt_directory=false
+
+[preset.0.options]
+
+binary_format/architecture="x86_64"
+`;
+
+    writeFileSync(presetPath, content, "utf-8");
+
+    return () => {
+        if (previous === null) {
+            rmSync(presetPath, { force: true });
+        } else {
+            writeFileSync(presetPath, previous, "utf-8");
+        }
+    };
+}
+
+/**
+ * 读 .pck 里的文件清单。
+ *
+ * Godot 4 的包布局是「文件头 + 数据 + 目录」：目录位置写在文件头里，进去先是一个条目数，
+ * 然后逐条是「路径长度 + 路径 + 数据偏移 + 大小 + MD5 + 标志」，全是小端。
+ * 路径存的是工程内路径（不带 res://），条目末尾可能多一个结束符，读到就剔掉。
+ */
+function readPackFilePaths(packPath: string): string[] {
+    const pack = readFileSync(packPath);
+
+    if (pack.toString("ascii", 0, 4) !== "GDPC") {
+        throw new Error(`${packPath} 不是 Godot 的包（文件头不对）`);
+    }
+
+    const version = pack.readUInt32LE(4);
+    if (version !== 4) {
+        throw new Error(`${packPath} 是 v${String(version)} 的包，这段解析只按 v4 的布局读`);
+    }
+
+    let offset = Number(pack.readBigUInt64LE(32));
+    const fileCount = pack.readUInt32LE(offset);
+    offset += 4;
+
+    const paths: string[] = [];
+    for (let index = 0; index < fileCount; index++) {
+        const length = pack.readUInt32LE(offset);
+        offset += 4;
+        paths.push(pack.toString("utf8", offset, offset + length).replace(/\0+$/, ""));
+        offset += length + 8 + 8 + 16 + 4;
+    }
+
+    return paths;
+}
+
+/**
+ * 浏览器发布目录核对。
+ *
+ * 浏览器读不到 .pck，也读不到引擎二进制，导出器得把引擎要的模块一份份写到发布目录，
+ * 再写一份预载清单（godotjs/modules.json）和导入映射。这一步钉住：
+ * - 预载清单覆盖工程里的脚本（node_modules 与 .d.ts 不算，run-profile.json 登记的只在 Node 档成立的那些也不算）；
+ * - 只能从 package.json 的 exports / imports 走到的文件照样被收进来（依赖是按 Node 的模块图收的）；
+ * - JSON 被包成只导出默认值的模块，浏览器里 `import x from "res://...json"` 才取到对象；
+ * - CommonJS 写法的文件带上了外壳；引擎自带的运行期模块在清单里；npm 包没写进发布目录。
+ */
+function checkWebExportOutput(label: string, exportDir: string) {
+    const manifest = JSON.parse(readFileSync(join(exportDir, "godotjs", "modules.json"), "utf-8")) as {
+        modules?: Array<{ spec: string; url: string; preset?: boolean }>;
+    };
+    const modules = manifest.modules ?? [];
+
+    if (modules.length === 0) {
+        throw new Error(`${label}：godotjs/modules.json 里一条模块都没有`);
+    }
+
+    const specs = new Set(modules.map((entry) => entry.spec));
+
+    for (const builtin of ["godot.lib.api", "godot.typeloader", "godot.annotations", "jsb.core", "jsb.inject"]) {
+        const entry = modules.find((candidate) => candidate.spec === builtin);
+        if (entry === undefined || entry.preset !== true) {
+            throw new Error(`${label}：引擎自带的运行期模块 ${builtin} 没在预载清单里（或者没被标成自带模块）`);
+        }
+    }
+
+    const profile = JSON.parse(readFileSync(join(projectPath, "run-profile.json"), "utf-8")) as {
+        nodeOnlyPaths?: Array<{ path: string }>;
+    };
+    const nodeOnlyPaths = (profile.nodeOnlyPaths ?? []).map((entry) => entry.path);
+    const scriptExtensions = [".ts", ".js", ".mjs", ".cjs"];
+
+    const collectProjectScripts = (directory: string): string[] => {
+        const found: string[] = [];
+        for (const entry of readdirSync(directory, { withFileTypes: true })) {
+            const child = join(directory, entry.name);
+            if (entry.isDirectory()) {
+                if (entry.name !== "node_modules") {
+                    found.push(...collectProjectScripts(child));
+                }
+                continue;
+            }
+            if (entry.name.endsWith(".d.ts") || !scriptExtensions.includes(extname(entry.name))) {
+                continue;
+            }
+            found.push(child);
+        }
+        return found;
+    };
+
+    const expected: string[] = [];
+    const skipped: string[] = [];
+
+    for (const directory of [join(projectPath, "tests"), join(projectPath, "libs"), join(projectPath, "pkg-fixtures")]) {
+        for (const filePath of collectProjectScripts(directory)) {
+            const spec = `res://${relative(projectPath, filePath).replaceAll("\\", "/")}`;
+            if (nodeOnlyPaths.some((nodeOnly) => spec.startsWith(nodeOnly))) {
+                skipped.push(spec);
+                continue;
+            }
+            expected.push(spec);
+        }
+    }
+
+    if (expected.length < 8 || skipped.length < 8) {
+        throw new Error(
+            `${label}：该预载 ${String(expected.length)} 条、按分档跳过 ${String(skipped.length)} 条，这两个数字不对，扫目录的逻辑要查`
+        );
+    }
+
+    const missing = expected.filter((spec) => !specs.has(spec));
+    if (missing.length > 0) {
+        throw new Error(`${label}：这些工程脚本没写进预载清单：\n  ${missing.slice(0, 10).join("\n  ")}`);
+    }
+
+    const wronglyPreloaded = skipped.filter((spec) => specs.has(spec));
+    if (wronglyPreloaded.length > 0) {
+        throw new Error(
+            `${label}：run-profile.json 里登记成只在 Node 档成立的脚本不该预载，清单里却有它们：${wronglyPreloaded.slice(0, 5).join(", ")}`
+        );
+    }
+
+    // 只能从 package.json 的 imports 走到的文件：只认 Node 的模块图，Godot 自己的资源依赖扫描看不见
+    const internalModule = join(exportDir, "godotjs", "res", "pkg-fixtures", "fx-pkg", "internal.js");
+    if (!existsSync(internalModule)) {
+        throw new Error(`${label}：${internalModule} 不在，只能从 package.json 的 imports 走到的文件没被收进来`);
+    }
+
+    const jsonModule = join(exportDir, "godotjs", "res", "config", "test.json.js");
+    if (!readFileSync(jsonModule, "utf-8").trimStart().startsWith("export default")) {
+        throw new Error(`${label}：${jsonModule} 不是只导出默认值的模块，浏览器里 import 一份 JSON 取不到对象`);
+    }
+
+    const commonjsModule = join(exportDir, "godotjs", "res", "tests", "node-loader", "fx-book.js");
+    if (!readFileSync(commonjsModule, "utf-8").includes("jsbRegisterCommonJS")) {
+        throw new Error(`${label}：${commonjsModule} 没带 CommonJS 外壳，浏览器把它当 ES 模块加载会报语法错`);
+    }
+
+    if (existsSync(join(exportDir, "godotjs", "res", "node_modules"))) {
+        throw new Error(`${label}：node_modules 被写进了发布目录——浏览器的模块解析读不到 .pck 里的包，导出器应当跳过并把话说明白`);
+    }
+
+    if (!readFileSync(join(exportDir, "index.html"), "utf-8").includes("importmap")) {
+        throw new Error(`${label}：index.html 里没有导入映射，浏览器解析不了 res:// 与工程根相对那种写法`);
+    }
+
+    console.log(
+        `${label}: 预载清单 ${String(modules.length)} 条（工程脚本 ${String(expected.length)} 条、按分档跳过 ${String(skipped.length)} 条）`,
+    );
+}
+
+/**
+ * 桌面导包：脚本必须按源文件原路径进包，依赖得按 Node 的模块图收。
+ *
+ * 这一步钉住：
+ * - `.ts` 源按原路径进包（引擎运行期直接读它，已经没有任何编译产物环节）；
+ * - 普通 `.js`、工作线程脚本、运行期分档清单都在包里；
+ * - 只能从 package.json 的 exports/imports 走到的包内文件也在包里——Godot 自己的资源依赖
+ *   扫描看不见 require/import，只靠它一定会漏文件；
+ * - 脚本没有被换成 `.remap` 那种编译产物（换成脚本就找不回来了）。
+ */
+function runDesktopPackExport(label: string, exportBinaryPath: string) {
+    const packPath = join(testsBinDir, "desktop-export", "jsb-desktop.pck");
+
+    rmSync(dirname(packPath), { recursive: true, force: true });
+    ensureDir(dirname(packPath));
+
+    const restorePreset = generateDesktopExportPreset(packPath);
+
+    try {
+        runCommand(
+            `${label} desktop pack`,
+            exportBinaryPath,
+            ["--headless", "--path", projectPath, "--export-pack", "DesktopPack", packPath],
+            { cwd: projectPath }
+        );
+
+        if (!existsSync(packPath)) {
+            throw new Error(`${label} desktop pack：导出没产出 ${packPath}`);
+        }
+
+        const packed = new Set(readPackFilePaths(packPath));
+
+        if (packed.size < 100) {
+            throw new Error(`${label} desktop pack：包里只认出 ${String(packed.size)} 个文件，清单解析不对`);
+        }
+
+        const expectedEntries: Array<[string, string]> = [
+            ["libs/lib-probe.ts", ".ts 源按原路径进包"],
+            ["tests/extend/test-extend.ts", "场景脚本的 .ts 源在包里"],
+            ["tests/node-loader/fx-book.js", "被 require 引到的普通 .js 脚本在包里"],
+            ["tests/worker/compute.worker.js", "工作线程脚本在包里"],
+            ["run-profile.json", "运行期分档清单跟着包走"],
+            ["pkg-fixtures/fx-pkg/main.js", "npm 风格包入口文件在包里"],
+            ["pkg-fixtures/fx-pkg/internal.js", "只能从 package.json 的 imports 走到的文件也在包里（依赖是按 Node 的模块图收的）"],
+        ];
+
+        const missing = expectedEntries.filter(([path]) => !packed.has(path));
+        if (missing.length > 0) {
+            throw new Error(
+                `${label} desktop pack：包里少了这些文件：\n  ${missing
+                    .map(([path, why]) => `${path} —— ${why}`)
+                    .join("\n  ")}`
+            );
+        }
+
+        const remappedScripts = [...packed].filter((path) => /\.(ts|mts|cts|js|mjs|cjs)\.remap$/.test(path));
+        if (remappedScripts.length > 0) {
+            throw new Error(
+                `${label} desktop pack：脚本被换成了编译产物，运行期按原路径就找不到了：${remappedScripts.slice(0, 5).join(", ")}`
+            );
+        }
+
+        console.log(`${label}: 桌面包里有 ${String(packed.size)} 个文件，脚本都按原路径在包内`);
+    } finally {
+        restorePreset();
+    }
 }
 
 function generateWebExportPreset(templatePath: string, exportPath: string) {
@@ -827,6 +1123,8 @@ async function runWebProject(label: string, exportBinaryPath: string, templatePa
             throw new Error(`${label}: the web export did not produce ${required} — check that the export ran with an editor build`);
         }
     }
+
+    checkWebExportOutput(`${label} 发布目录`, exportDir);
 
     const consoleLines: string[] = [];
     const accidents: { text: string; expectedBy: string | null }[] = [];
@@ -1319,6 +1617,11 @@ async function main(): Promise<void> {
     ensureDir(testsBinDir);
     const results: TestResult[] = [];
 
+    // 先校能力清单：它只是些文本对应关系，几毫秒的贵，但清单骗人时后面跑得再久也没意义。
+    runCommand("check capability coverage", process.execPath, [join(moduleRoot, "scripts", "test", "check-capability-coverage.mts")], {
+        cwd: moduleRoot,
+    });
+
     const needsWebBrowser = isRuntimeSelected("web-browser");
     const needsAnyWeb = needsWebBrowser;
     const needsHostNode = isRuntimeSelected("host-node") || needsAnyWeb;
@@ -1335,6 +1638,8 @@ async function main(): Promise<void> {
     for (const run of hostRuns) {
         try {
             runHostProject(run.runtime, run.binary);
+            // 导出这一步只有 editor 构建能做，跟跑测试用的那份不一定是同一个。
+            runDesktopPackExport(run.runtime, resolveExportBinary(run.binary));
             results.push({ runtime: run.runtime, status: "PASS" });
         } catch (error) {
             results.push({ runtime: run.runtime, status: "FAIL", error: String(error) });

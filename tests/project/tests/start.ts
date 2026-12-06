@@ -113,13 +113,20 @@ function checkProfile(profile: RunProfile, runtime: Runtime): string[] {
 			if (!gd.ResourceLoader.exists(suite.scene)) {
 				problems.push(`${suite.scene} 说自己在 ${runtime} 这档跑，但场景文件不在`);
 			}
-			continue;
-		}
-		if (typeof suite.reason !== "string" || suite.reason.length === 0) {
+		} else if (typeof suite.reason !== "string" || suite.reason.length === 0) {
 			problems.push(`${suite.scene} 不在 ${runtime} 这档跑，却没写理由`);
 		}
-		if (!coveredByNodeOnlyPaths(suite.scene, profile.nodeOnlyPaths)) {
+
+		// 预载名单只关浏览器的事：Node 档直接读 res://，不进清单也没关系。
+		// 规则是双向的：不在浏览器跑的套件必须被 nodeOnlyPaths 覆盖（否则导出器会白预载它们），
+		// 在浏览器跑的套件又必须不被覆盖（否则脚本没预载，跑起来只会报“没预载”）。
+		const runsOnWeb = suite.runtimes.includes("web");
+		const excludedFromPreload = coveredByNodeOnlyPaths(suite.scene, profile.nodeOnlyPaths);
+		if (!runsOnWeb && !excludedFromPreload) {
 			problems.push(`${suite.scene} 被跳过了，但 nodeOnlyPaths 里没有覆盖它的路径：套件名单和预载名单对不上`);
+		}
+		if (runsOnWeb && excludedFromPreload) {
+			problems.push(`${suite.scene} 说自己在浏览器这档跑，却被 nodeOnlyPaths 排除了预载：脚本进不了浏览器包，跑起来只能报“没预载”`);
 		}
 	}
 

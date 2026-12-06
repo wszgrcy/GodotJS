@@ -175,6 +175,7 @@ GodotJS 自己不再养一套模块解析器。引擎只做两件事：把 `res:
 | `bridge/jsb_environment.cpp:498`、`:514` | 载入内嵌的运行期模块（`jsb.core`、`godot.annotations`、`jsb.inject`，后者顺带把 `godot.lib.api` / `godot.typeloader` 拉起来）：这几个名字命中内嵌模块表就直接取内嵌源，不查项目目录 | 环境初始化 | 内嵌源没生成 → 报错直接写着 "the embedded modules were not found, run 'scons' again" |
 | `bridge/jsb_node_module_hooks.cpp:17`-`:31` | 内嵌模块的名字表（运行期 5 个 + 编辑器 2 个）：模块地址用 `preset://<模块名>`，源码从内嵌源读；导出资源时靠这个名字表跳过这些条目（它们不是文件） | 模块解析、导出资源 | 名字表跟 SCsub 清单不一致 → 构建期 `check` 报错 |
 | `bridge/jsb_godot_module_loader.cpp`；`bridge/jsb_web_module_hooks.cpp` | `godot` / `godot-jsb` 这批由 C++ 现场造导出对象的引擎模块：Node 档走加载钩子的 `__jsbLoadEngineModule`，浏览器档由 `install_web_module_hooks` 装同名入口（那边的 `require` 只负责报“请改用 import”） | 模块加载 | 入口没装 → 连引擎自己的运行期模块都读不进来 |
+| `weaver-editor/jsb_export_plugin.cpp` 的 CommonJS 外壳模板；`impl/web/js/jsb_module_preload.js` 的 `asExports` | 浏览器只认 ES 模块，导出器给 CommonJS 文件套一层壳：文件被取到时只登记工厂，真有人要导出时才跑（不早点跑是因为模块之间的依赖顺序不定）。壳上带着 `__jsbCommonJSUrl` 与 `exports()`：浏览器里 `import x from "./cjs.js"` 拿到的默认导出就是这层壳，跟 Node 里直接拿到 module.exports 不一样；引擎自己装载脚本时由 `asExports` 解开 | web 导出 + 浏览器取模块 | 壳没解开 → 用户拿到 `{ __jsbCommonJSUrl, exports }` 而不是导出内容；工厂跑早了 → 依赖还没登记，require 报 no CommonJS module |
 | `package.json:6`-`:13` | 只有 `install`/`build`/`test` 三个脚本，**没有 `postinstall`**：新克隆的仓库不会自动装项目自己的 `node_modules` | 手工执行时 | 忘了 `pnpm install` → 引擎起不来但报的是模块解析失败，现场不好读 |
 | `package.json:6`-`:13` | 只有 `install`/`build`/`test` 三个脚本，**没有 `postinstall`**：新克隆的仓库不会自动装项目自己的 `node_modules` | 手工执行时 | 忘了 `pnpm install` → 引擎起不来但报的是模块解析失败，现场不好读 |
 
@@ -256,6 +257,7 @@ GodotJS 自己不再养一套模块解析器。引擎只做两件事：把 `res:
 | `impl/v8/jsb_v8_helper.h:210` | 给编译出的脚本追加 `//# sourceMappingURL=<source_map_base_url>/<文件>.map`，让 DevTools 去本地 devserver 取 source map | 编译脚本时 | base url 配错 → DevTools 里只能看到编译后的 JS，对不上 `.ts` |
 | `internal/jsb_settings.cpp:92`、`:28`、`:15`、`:210` | 端口来自项目设置 `jsb/runtime/debugger/debugger_port`（默认 9229），编辑器侧另有一份 `jsb/debugger/editor_port`（`:15`）；读取集中在 `Settings::get_debugger_port()`（`:210`） | 启动 | 端口被占 → 调试器静默不可用 |
 | `internal/jsb_source_map_cache.cpp` | source map 解析与缓存，配合设置 `source_map_enabled`、`debugger_source_map_base_url`；开关是 `jsb.config.h:60` 的 `JSB_WITH_SOURCEMAP` | 断点定位、报错定位 | 关了就只能看引擎里跑的那份源码 |
+| `tests/project/tests/debug/test-debug.ts` | 调试通道用例：按 DevTools 协议握手、发 `Runtime.enable` / `Debugger.enable` / `Runtime.evaluate`，核对连上的就是跑项目脚本的那份环境 | 矩阵单独起进程跑（`:446`） | 客户端一连上就会拖慢同进程里的脚本装载（实测同一批脚本从约 3s 涨到超过 60s，后台线程上尤其明显），所以它不能跟靠后台线程装载脚本的套件挤同一个进程 |
 
 ---
 
@@ -308,12 +310,22 @@ GodotJS 自己不再养一套模块解析器。引擎只做两件事：把 `res:
 | C++ 单测 | `tests/jsb/test_jsb_any_runtime.h:161`（自建 isolate 那条：走 `impl::Node::create_isolate`，不在 Node platform 上登记的 isolate 建不出来）、`tests/jsb/jsb_test_helpers.h:118`（`GodotJSScriptLanguageIniter` 把 `tests/project` 装成运行现场，路径按引擎根目录 / 模块目录两种布局找） | 拿到的就是真 Node 环境。`--test-case="[jsb]*"` 命中 26 条：运行期与类系统 13 条、脚本类名 13 条；另有 3 条 `[jsb.internal]` 的 SArray 用例不在筛选里。CI 在跑之前先 `pnpm install` + `pnpm build`（装依赖、生成类型、类型检查） | 在引擎根目录或模块目录下：`<godot 二进制> --headless --test --test-case="[jsb]*"` |
 | CI 单测 | `.github/workflows/build_linux.yml:163`、`:313`（ASan 版）、`build_macos.yml:192`、`build_windows.yml:177` | 三个平台的构建 job 里跑，linux 还额外在 ASan 下跑一遍 | CI |
 | 运行时矩阵 | `.github/workflows/test_runtime_matrix.yml:14`、`:106`；`scripts/test/run-runtime-matrix.mts` | 两种运行时：`host-node`（引擎直跑 `tests/project`）、`web-browser`（同一份引擎做 web 导出 + Chrome headless）。`--keep-engine` / `--skip-builds` / `--runtimes` 控制复用 | `pnpm test` |
+| 能力清单 | `docs/capability-coverage.json` + `scripts/test/check-capability-coverage.mts` | 清单里每项能力都写着由哪个自动化检查看着：`scene` 指向测试工程里的一个场景，并抄了一句场景脚本里必须还在的断言文字；`matrix` 指向矩阵脚本里的某一步；`source` 表示暂时没有自动化，必须写清原因。清单还反向核对 run-profile.json 的套件都要被某项能力引用，新增套件不会静静漂出清单 | `node scripts/test/check-capability-coverage.mts`（矩阵每次开跑前先过一遍） |
+| GDScript 互调 | `tests/project/tests/interop/test-interop.ts`（JS 这一半），接待员在 `tests/interop/bridge.gd` | JS 装载 GDScript 脚本（实例化、调方法、读写属性、搬 Vector2、用 Callable 回调 JS 方法、GDScript 信号连 JS 方法）与 GDScript 装载 JS 脚本（`Script.new()` 建实例、读写脚本属性、把信号连到 JS 方法）。两边各验一半，才能说清“同一套引擎规矩”在两种语言上都成立 | project 测试 |
+| 调试通道 | `tests/project/tests/debug/test-debug.ts` | 调试口按项目设置监听、DevTools 协议握手与命令收发、连上来调试的确实是跑项目脚本的那份环境（拿只写在那份环境里的全局当暗号）。调试客户端一连上会拖慢同进程的脚本装载，所以矩阵单独起一个进程跑它（`scripts/test/run-runtime-matrix.mts:446`） | 矩阵单列一步 |
+| 浏览器档模块子集 | `tests/project/tests/web-subset/test-web-subset.ts` | require 报错并指路 import、Node 内置模块取不到、不写后缀的相对路径与 `res://` 说明符走导入映射、CommonJS 套壳（默认导出是壳，`exports()` 交出 module.exports）、分档在导出时落地（只在 Node 档成立的脚本不预载、npm 包不写进发布目录） | 只在 web-browser 档跑 |
+| 类型生成 | `scripts/test/run-runtime-matrix.mts:461`（`checkGeneratedTypeScriptDeclarations`） | `--generate-types` 真写出 `.gen.d.ts`，内容里能找到引擎类的声明。只看退出码不够：写不出文件引擎也不报错 | 矩阵在跑项目前先跑 |
+| 导出打包 | 桌面包 `scripts/test/run-runtime-matrix.mts:680`（`runDesktopPackExport`，清单解析 `:529`）、发布目录 `:566`（`checkWebExportOutput`） | 桌面包：脚本按原路径进包、只被 Node 模块图引到的文件也在包里、脚本没被换成 `.remap`。浏览器发布目录：预载清单覆盖工程脚本并按分档跳过 nodeOnlyPaths、JSON 包成模块、CommonJS 带壳、npm 包不写进来 | 桌面包跟 host-node 档，发布目录核对跟 web-browser 档 |
 | 定时器时钟 | `tests/project/tests/timer/test-timer-clock.ts:21`（文件头写明"必须跑在 `run-runtime-matrix.mts` 标了 timer clock 的那一步"）、`:158`（重复定时器）、`:178`（卡顿后注册的定时器） | 首帧不把引擎启动耗时灌进定时器轮、延时不提前、`setImmediate` 语义、卡顿后注册的定时器不提前响。裁判是 `Date.now()`，与被测的定时器轮无关 | 矩阵脚本单列一步（`scripts/test/run-runtime-matrix.mts:307`） |
 | worker | `tests/project/tests/worker/test-worker.ts:2`、`:48` | `node:worker_threads` + `parentPort`（`compute.worker.js:5`）真能收发 | project 测试 |
 | ICU / Intl | `tests/project/tests/intl/test-intl.ts:1` | `Intl.*`、`Date.prototype.toLocale*`、`\p{...}` Unicode 正则，逐项 try 包住（ICU 缺失时抛异常不该带走后面的项） | project 测试 |
 | 外部进程 | `tests/project/tests/os-executor/test-os-executor.ts:6` | `OS.execute("node", ["-v"])`：把 Node 当**外部命令**调用（跟引擎内置的 Node 运行时无关，只验证宿主上有 node） | project 测试 |
 | 结果判定 | `scripts/test/run-runtime-matrix.mts` + 各测试脚本的 sentinel（如 `tests/project/tests/timer/test-timer-clock.ts:2` 的 `reportTestCompleted`/`reportTestFailure`） | 判成功要 sentinel + 没有 FAILED 行 + 退出码，不是"没报错就算过" | — |
-| 未覆盖 | — | `process.exit()` 与退出钩子、`NODE_OPTIONS` 注入、node 包缺版本/缺符号的失败路径、`process.stdout`、定时器最终由哪套实现兑现 | 无测试 |
+| 未覆盖 | — | `process.exit()` 与退出钩子、`NODE_OPTIONS` 注入、node 包缺版本/缺符号的失败路径、`process.stdout`、定时器最终由哪套实现兑现、脚本热重载（只能由编辑器文件变更触发，见 `docs/capability-coverage.json` 里 `script-reload`） | 无测试 |
+
+能力清单在 `docs/capability-coverage.json`：每项能力都写着它管什么、在哪个档成立、由哪个自动化检查看着（场景用例 / 矩阵步骤 / 暂无自动化加原因）。
+`scripts/test/check-capability-coverage.mts` 把这些对应关系逐条核对：场景与断言文字要在测试工程里找得到，
+矩阵步骤引用的代码片段要在脚本里找得到，run-profile.json 里的套件也得都被某项能力引用。矩阵每次开跑前先跑它。
 
 ---
 
