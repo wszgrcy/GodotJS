@@ -542,7 +542,7 @@
     {
       "id": "editor-plugin",
       "title": "编辑器插件（底部面板、REPL、代码生成与安装工程文件入口）",
-      "note": "GodotJS 在编辑器里加了一整套入口：底部面板的 GodotJS 页（Statistics / REPL 两页）、REPL 工具条上的清屏 / 显式 GC / 生成类型声明 / 安装工程文件按钮、REPL 输入框，另加项目设置页。跑测试用的宿主就是 editor 构建（scons 传 target=editor），所有场景用例都在它里面跑；界面上的点法由 scripts/test/check-editor-ui.mts 用真窗口 + 真鼠标验，判定读引擎内部状态和磁盘文件，不读截图。",
+      "note": "GodotJS 在编辑器里加了一整套入口：底部面板的 GodotJS 页（Statistics / REPL 两页）、REPL 工具条上的清屏 / 显式 GC / 生成类型声明 / 安装工程文件按钮、REPL 输入框与代码补全，另加项目设置页里 GodotJS 那几页的设置项。跑测试用的宿主就是 editor 构建（scons 传 target=editor），所有场景用例都在它里面跑；界面上的点法由 scripts/test/check-editor-ui.mts 用真窗口 + 真鼠标验，判定读引擎内部状态和磁盘文件，不读截图。",
       "runtimes": [
         "node"
       ],
@@ -554,9 +554,34 @@
           "reason": "跑法：node scripts/test/check-editor-ui.mts，要 X 显示和 xdotool。探针开真编辑器、真点底部面板标签、Statistics / REPL 两页、显式 GC、REPL 输入与回车提交、生成类型声明、安装工程文件以到确认弹窗的确认键，再读面板状态、REPL 里 V8 跑出来的结果、磁盘上的类型声明与装好的工程文件判成败，最后还核对编辑器是不是干净退出的（退出阶段崩掉也算坏）。没图形环境的 CI 跑不了这一条"
         },
         {
-          "kind": "source",
-          "file": "weaver-editor/jsb_editor_plugin.cpp",
-          "reason": "上面那条没盖到的：项目设置页上的设置项排版、REPL 工具条上的「清屏」与补全候选。设置项真生效与否由生成结果兼着（生成的类型声明由 typings-alignment 和矩阵的 generate-types 步骤核对），界面本身依旧靠人工开编辑器看"
+          "kind": "ui",
+          "file": "tests/editor-probe/addons/probe/probe.gd",
+          "evidence": "点清屏之前 REPL 输出区就是空的",
+          "reason": "REPL 工具条上的「清屏」按钮：真鼠标点下去，要求输出区从有内容变成空；点之前输出区本来就是空的话直接判负，免得空对空骗过这一条"
+        },
+        {
+          "kind": "ui",
+          "file": "tests/editor-probe/addons/probe/probe.gd",
+          "evidence": "的补全候选里没有预期的",
+          "reason": "在 REPL 输入框里真敲前缀 jsb，等补全候选列表弹出来，要求候选里含 jsb（这个全局名字就是本模块挂上去的）；候选不弹、或者候选与输入对不上均判负"
+        },
+        {
+          "kind": "ui",
+          "file": "tests/editor-probe/addons/probe/probe.gd",
+          "evidence": "成员补全里出现了不以",
+          "reason": "接着在前缀后面再补一个点（输入变成 jsb.），验成员补全：要求候选非空且每一项都是 jsb. 打头的完整路径"
+        },
+        {
+          "kind": "ui",
+          "file": "tests/editor-probe/addons/probe/probe.gd",
+          "evidence": "项目设置页左边的分类树里没有",
+          "reason": "真点顶部 Project 菜单打开项目设置页，要求左边的分类树里有 GodotJS/runtime 这一分类（插件往 ProjectSettings 里注的设项才会变成分类），再真点那一分类，要求右边列出该分类下的设置项"
+        },
+        {
+          "kind": "ui",
+          "file": "tests/editor-probe/addons/probe/probe.gd",
+          "evidence": "改值读回正常",
+          "reason": "在项目设置页里真点 GodotJS/runtime/logger/source_map_enabled 的勾选框，要求界面上的勾选框状态与 ProjectSettings 读回来的值一致（只改一边算坏），最后真点关闭按钮把设置页收掉"
         }
       ]
     },

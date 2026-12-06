@@ -2,14 +2,15 @@
  * GodotJS 编辑器插件 UI 的自动化检查：真窗口编辑器 + 真鼠标键盘。
  *
  * 要解决的问题：GodotJS 往编辑器里加的那些入口（底部面板的 GodotJS 面板、REPL 工具条上的
- * 清屏/显式 GC/生成类型声明/安装工程文件、REPL 输入框、面板里的 Statistics 页），
- * 以前只能人工点，没有自动化看着；改坏了要等人在编辑器里手点才发现。
+ * 清屏/显式 GC/生成类型声明/安装工程文件、REPL 输入框与代码补全、面板里的 Statistics 页、
+ * 项目设置页里的 GodotJS 设置项），以前只能人工点，没有自动化看着；改坏了要等人在编辑器里手点才发现。
  *
  * 做法：tests/editor-probe 是一份只装了一个探针插件的空工程。探针在编辑器进程里
  * 把每个入口的屏幕坐标打印出来，外部脚本用 xdotool 把鼠标点过去（REPL 那一格还真的把
- * 表达式敲进去回车），然后由探针检查引擎内部的状态有没有按预期变化：
- * 面板是否显示、当前标签页、REPL 输出文本、磁盘上重新生成的类型声明与装好的工程文件。
- * 判定全部基于引擎内部状态，不读截图。
+ * 表达式敲进去回车，Project 菜单弹出来后改用方向键选中项目设置页），再由探针检查引擎内部的
+ * 状态有没有按预期变化：面板是否显示、当前标签页、REPL 输出文本与清屏后的空输出、补全候选列表、
+ * 磁盘上重新生成的类型声明与装好的工程文件、项目设置页的分类与设置项、改完值后 ProjectSettings
+ * 里的读数。判定全部基于引擎内部状态与磁盘文件，不读截图。
  *
  * 用法：node scripts/test/check-editor-ui.mts [--editor <编辑器二进制>] [--timeout <秒>] [--keep]
  * 需要 X 显示（默认用环境变量 DISPLAY，没有就按 :1 试）。
@@ -29,14 +30,30 @@ interface MarkAction {
 	y: number;
 }
 
+/** 探针要求“先激活坐标所在窗口、再依次按这几个键”（菜单项没有可用坐标，只能用键盘） */
+interface KeysAction {
+	name: string;
+	x: number;
+	y: number;
+	keys: string[];
+}
+
 const args = process.argv.slice(2);
 function readOption(flag: string): string | undefined {
 	const i = args.indexOf(flag);
 	return i >= 0 && i + 1 < args.length ? args[i + 1] : undefined;
 }
 const keepTemp = args.includes("--keep");
-// 要和 tests/editor-probe/addons/probe/probe.gd 里的 REPL_EXPR 保持一致。
+// 下面三个常量要和 tests/editor-probe/addons/probe/probe.gd 里的同名常量保持一致。
 const REPL_EXPR = 'console.log("JSB_PROBE_EVAL=" + (6*7))';
+const COMPLETE_PREFIX = "jsb";
+/** 点完某些坐标之后还要往那里敲的内容（探针打的 PROBE_MARK 名字 -> 要敲的东西） */
+const TYPED_TEXT: Record<string, { text: string; submit: boolean }> = {
+	repl_input: { text: REPL_EXPR, submit: true },
+	repl_input_complete: { text: COMPLETE_PREFIX, submit: false },
+	// 接着在 jsb 后面补一个点，输入变成 "jsb."，让探针验成员补全
+	repl_input_complete_member: { text: ".", submit: false },
+};
 const timeoutSeconds = Number(readOption("--timeout") ?? "900");
 const editorBin =
 	readOption("--editor") ?? process.env.GODOTJS_EDITOR ?? join(moduleRoot, "tests", "bin", "godot-host-node");
@@ -175,18 +192,36 @@ async function activateWindow(x: number, y: number): Promise<void> {
 async function click(mark: MarkAction): Promise<void> {
 	await activateWindow(mark.x, mark.y);
 	await runTool(xdotoolPath, ["mousemove", "--sync", String(mark.x), String(mark.y), "click", "1"]);
-	if (mark.name !== "repl_input") {
+	const typed = TYPED_TEXT[mark.name];
+	if (typed === undefined) {
 		return;
 	}
-	// REPL 输入框：点上去拿到焦点，把表达式真敲进去再回车。
+	// 输入框：点上去拿到焦点，把内容真敲进去。
 	await sleep(500);
-	await runTool(xdotoolPath, ["type", "--delay", "15", REPL_EXPR]);
+	await runTool(xdotoolPath, ["type", "--delay", "15", typed.text]);
+	if (!typed.submit) {
+		return;
+	}
 	// 每敲一个字符 REPL 都要跑一次补全求值，回车要等它跑完再按。
 	// 按两次是防着第一次被补全候选表吃掉：真提交成功时输入框已经清空，第二次不会做任何事。
 	await sleep(700);
 	await runTool(xdotoolPath, ["key", "Return"]);
 	await sleep(700);
 	await runTool(xdotoolPath, ["key", "Return"]);
+}
+
+/**
+ * 把键送到当前拿到键盘焦点的窗口。弹在屏幕上的菜单由引擎自己抢焦点，
+ * 这种窗口不是窗口管理器管的普通窗口（windowactivate 对它没用），只能顺它已有的焦点。
+ */
+async function sendKeys(action: KeysAction): Promise<void> {
+	const focused = await runToolText(xdotoolPath, ["getwindowfocus", "getwindowname"]);
+	note(`  键盘焦点所在窗口：${focused.trim()}`);
+	for (const key of action.keys) {
+		await sleep(250);
+		await runTool(xdotoolPath, ["key", "--clearmodifiers", key]);
+		note(`  按键 ${key}`);
+	}
 }
 
 function handleLine(line: string): void {
@@ -216,6 +251,21 @@ function handleLine(line: string): void {
 			await sleep(150);
 			await click(action);
 		}).catch((error: Error) => fail(`点击 ${action.name} 时 xdotool 出错：${error.message}`));
+		return;
+	}
+	const keys = /^PROBE_KEYS (\S+) (-?\d+) (-?\d+) (.+)$/.exec(line);
+	if (keys) {
+		const action: KeysAction = {
+			name: keys[1],
+			x: Number(keys[2]),
+			y: Number(keys[3]),
+			keys: keys[4].trim().split(/\s+/).filter((key) => key !== ""),
+		};
+		note(`  按键序列 ${action.name}：${action.keys.join(" → ")}`);
+		enqueue(async () => {
+			await sleep(150);
+			await sendKeys(action);
+		}).catch((error: Error) => fail(`按键 ${action.name} 时 xdotool 出错：${error.message}`));
 		return;
 	}
 	if (/SCRIPT ERROR|handle_crash|SIGSEGV|Segmentation fault/.test(line)) {
