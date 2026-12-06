@@ -2,9 +2,10 @@
   "_说明": [
     "GodotJS 能力清单：这份 JS 运行时对外承诺的能力，每一项都写清楚由哪个自动化检查看着。",
     "改了这个文件以后，跑 `node scripts/test/check-capability-coverage.mts` 校验；测试矩阵每次开跑前也会自动校验一遍。",
-    "检查有三种：",
+    "检查有四种：",
     "  scene   —— 测试工程里的一个场景，evidence 是那个场景脚本源码里必须还在的断言文字（断言没了就报错）",
     "  matrix  —— 由 scripts/test/run-runtime-matrix.mts 的某一步看着，evidence 是脚本里必须还在的代码片段",
+    "  ui      —— 独立跑的自动化脚本，要真图形环境（开真窗口、真点鼠标），evidence 是脚本里必须还在的代码片段，reason 写清单在什么环境跑、跑什么命令",
     "  source  —— 暂时没有自动化检查，reason 写清楚为什么没测、现在靠什么兜",
     "runtimes 只允许 node / web：node 是桌面档（引擎里跑 Node），web 是浏览器档（模块交给浏览器）。"
   ],
@@ -515,16 +516,22 @@
     },
     {
       "id": "editor-plugin",
-      "title": "编辑器插件（项目设置页、代码生成入口）",
-      "note": "GodotJS 在编辑器里注册项目设置面板与脚本相关入口。跑测试用的宿主就是 editor 构建（scons 传 target=editor），所有场景用例都在它里面跑，但插件界面本身的操作还没自动化。",
+      "title": "编辑器插件（底部面板、REPL、代码生成与安装工程文件入口）",
+      "note": "GodotJS 在编辑器里加了一整套入口：底部面板的 GodotJS 页（Statistics / REPL 两页）、REPL 工具条上的清屏 / 显式 GC / 生成类型声明 / 安装工程文件按钮、REPL 输入框，另加项目设置页。跑测试用的宿主就是 editor 构建（scons 传 target=editor），所有场景用例都在它里面跑；界面上的点法由 scripts/test/check-editor-ui.mts 用真窗口 + 真鼠标验，判定读引擎内部状态和磁盘文件，不读截图。",
       "runtimes": [
         "node"
       ],
       "checks": [
         {
+          "kind": "ui",
+          "file": "scripts/test/check-editor-ui.mts",
+          "evidence": "PROBE_MARK",
+          "reason": "跑法：node scripts/test/check-editor-ui.mts，要 X 显示和 xdotool。探针开真编辑器、真点底部面板标签、Statistics / REPL 两页、显式 GC、REPL 输入与回车提交、生成类型声明、安装工程文件以到确认弹窗的确认键，再读面板状态、REPL 里 V8 跑出来的结果、磁盘上的类型声明与装好的工程文件判成败，最后还核对编辑器是不是干净退出的（退出阶段崩掉也算坏）。没图形环境的 CI 跑不了这一条"
+        },
+        {
           "kind": "source",
           "file": "weaver-editor/jsb_editor_plugin.cpp",
-          "reason": "要真点编辑器界面才能验，目前靠手工开编辑器确认；测试用的宿主已经是 editor 构建，能兜住插件装载失败导致引擎起不来的情况"
+          "reason": "上面那条没盖到的：项目设置页上的设置项排版、REPL 工具条上的「清屏」与补全候选。设置项真生效与否由生成结果兼着（生成的类型声明由 typings-alignment 和矩阵的 generate-types 步骤核对），界面本身依旧靠人工开编辑器看"
         }
       ]
     },

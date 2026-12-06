@@ -324,7 +324,7 @@ GodotJS 自己不再养一套模块解析器。引擎只做两件事：把 `res:
 | 结果判定 | `scripts/test/run-runtime-matrix.mts` + 各测试脚本的 sentinel（如 `tests/project/tests/timer/test-timer-clock.ts:2` 的 `reportTestCompleted`/`reportTestFailure`） | 判成功要 sentinel + 没有 FAILED 行 + 退出码，不是"没报错就算过" | — |
 | 未覆盖 | — | `process.exit()` 与退出钩子、`NODE_OPTIONS` 注入、node 包缺版本/缺符号的失败路径、`process.stdout`、定时器最终由哪套实现兑现、脚本热重载（只能由编辑器文件变更触发，见 `docs/capability-coverage.json` 里 `script-reload`） | 无测试 |
 
-能力清单在 `docs/capability-coverage.json`：每项能力都写着它管什么、在哪个档成立、由哪个自动化检查看着（场景用例 / 矩阵步骤 / 暂无自动化加原因）。
+能力清单在 `docs/capability-coverage.json`：每项能力都写着它管什么、在哪个档成立、由哪个自动化检查看着（场景用例 / 矩阵步骤 / 要真图形环境的独立脚本 / 暂无自动化加原因）。
 `scripts/test/check-capability-coverage.mts` 把这些对应关系逐条核对：场景与断言文字要在测试工程里找得到，
 矩阵步骤引用的代码片段要在脚本里找得到，run-profile.json 里的套件也得都被某项能力引用。矩阵每次开跑前先跑它。
 

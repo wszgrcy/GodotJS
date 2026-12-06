@@ -19,7 +19,7 @@ const runProfilePath = join(projectPath, "run-profile.json");
 /** 场景脚本的源码：清单项的 evidence 要在这些文件里找 */
 const SCRIPT_EXTENSIONS = [".ts", ".js", ".mjs", ".cjs", ".gd"];
 
-type CheckKind = "scene" | "matrix" | "source";
+type CheckKind = "scene" | "matrix" | "source" | "ui";
 
 interface CapabilityCheck {
 	kind: CheckKind;
@@ -135,6 +135,26 @@ function checkCapability(capability: Capability, index: number, suites: Map<stri
 			continue;
 		}
 
+		if (check.kind === "ui") {
+			// 自己就能跑完的自动化脚本，但要有真图形环境（开真窗口、真点鼠标），CI 的无显示环境跑不了。
+			if (!check.file || !check.evidence) {
+				fail(`${label}：ui 这一类要写 file（哪个脚本看着它）和 evidence`);
+				continue;
+			}
+			const uiPath = join(moduleRoot, check.file);
+			if (!existsSync(uiPath)) {
+				fail(`${label}：指着 ${check.file}，这个脚本不在`);
+				continue;
+			}
+			if (!readFileSync(uiPath, "utf-8").includes(check.evidence)) {
+				fail(`${label}：${check.file} 里找不到「${check.evidence}」，那段检查代码可能被删了或改名了`);
+			}
+			if (!check.reason || check.reason.trim().length === 0) {
+				fail(`${label}：ui 这一类要写 reason：说清这条在什么环境跑、怎么跑`);
+			}
+			continue;
+		}
+
 		if (check.kind === "source") {
 			if (!check.file || !existsSync(join(moduleRoot, check.file))) {
 				fail(`${label}：source 指的 ${check.file ?? "（没填）"} 不在仓库里`);
@@ -233,11 +253,12 @@ function main(): void {
 
 	const sceneChecks = inventory.capabilities.flatMap((item) => item.checks ?? []).filter((check) => check.kind === "scene").length;
 	const matrixChecks = inventory.capabilities.flatMap((item) => item.checks ?? []).filter((check) => check.kind === "matrix").length;
+	const uiChecks = inventory.capabilities.flatMap((item) => item.checks ?? []).filter((check) => check.kind === "ui").length;
 	const manualChecks = inventory.capabilities.flatMap((item) => item.checks ?? []).filter((check) => check.kind === "source").length;
 
 	console.log(
 		`能力清单核对通过：${String(inventory.capabilities.length)} 项能力，` +
-			`场景用例 ${String(sceneChecks)} 条、矩阵步骤 ${String(matrixChecks)} 条、暂无自动化 ${String(manualChecks)} 条`,
+			`场景用例 ${String(sceneChecks)} 条、矩阵步骤 ${String(matrixChecks)} 条、图形界面脚本 ${String(uiChecks)} 条、暂无自动化 ${String(manualChecks)} 条`,
 	);
 }
 
