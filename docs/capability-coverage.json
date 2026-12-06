@@ -41,6 +41,22 @@
       ]
     },
     {
+      "id": "autoload-singleton",
+      "title": "自动加载（autoload）用 .ts 脚本",
+      "note": "project.godot 的 [autoload] 里登记一份 .ts，引擎按它建节点挂在场景树根部；脚本里 import 拿到的类跟树里那个节点是同一个对象，脚本里 import 的 JSON 也照常能用。",
+      "runtimes": [
+        "node",
+        "web"
+      ],
+      "checks": [
+        {
+          "kind": "scene",
+          "scene": "res://tests/singleton/Singleton.tscn",
+          "evidence": "场景树根部找得到自动加载节点"
+        }
+      ]
+    },
+    {
       "id": "module-single-instance",
       "title": "一个模块只跑一遍，多个入口拿到的是同一份导出",
       "note": "模块级状态（配置表、注册表、单例对象）靠这条才成立；同一个文件被装两遍就会出现两份状态，写一边读另一边对不上。",
@@ -52,7 +68,7 @@
         {
           "kind": "scene",
           "scene": "res://tests/singleton/Singleton.tscn",
-          "evidence": "Test singleton read"
+          "evidence": "import 拿到的类跟树里那个自动加载节点是同一个对象"
         }
       ]
     },
