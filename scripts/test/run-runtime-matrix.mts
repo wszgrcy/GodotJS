@@ -330,6 +330,7 @@ function writeDebuggerPortOverride(port: number): () => void {
  * 起一个会拉起引擎的进程，先给它挑一个空闲调试端口。
  *
  * 直接跑引擎、还是像 `pnpm build` 那样由脚本间接把引擎拉起来，都从这儿走。
+ * 要把端口号本身也纳入核对的用例（调试通道那两步）走 `withFreeDebuggerPort`。
  */
 async function runWithFreeDebuggerPort(
     label: string,
@@ -337,14 +338,55 @@ async function runWithFreeDebuggerPort(
     args: string[],
     options: RunCommandOptions = {},
 ): Promise<string> {
+    return withFreeDebuggerPort(label, (port) => runCommand(label, command, args, options));
+}
+
+/** 挑一个空闲端口交给 `use`，用完（哪怕出了错）把 override.cfg 改回去 */
+async function withFreeDebuggerPort<T>(label: string, use: (port: number) => T | Promise<T>): Promise<T> {
     const port = await pickFreeDebuggerPort(label);
     const restore = writeDebuggerPortOverride(port);
 
     try {
-        return runCommand(label, command, args, options);
+        return await use(port);
     } finally {
         restore();
     }
+}
+
+/** 等一个端口上真有人监听，最多问这么多回（每回隔 500ms，不去干等） */
+const LISTENER_READY_TRIES = 20;
+
+async function waitForListener(port: number, label: string): Promise<void> {
+    for (let attempt = 1; attempt <= LISTENER_READY_TRIES; attempt++) {
+        if (!(await portIsIdle(port))) {
+            return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+
+    throw new Error(`${label}：问了 ${String(LISTENER_READY_TRIES)} 回，端口 ${String(port)} 上还是没人监听`);
+}
+
+/**
+ * 用另一个进程把调试端口占住，交回一个“收摊”的函数。
+ *
+ * 占位用的是真的 Node 调试器（--inspect）：它报的 /json/version 与 /json/list 跟引擎那份长得
+ * 一模一样，只有里面的暗号与进程号对不上 —— 就是“上一个调试口还没退干净”那个现场。
+ * 收摊函数必须在 finally 里叫上，别把占位的进程留在机器上。
+ */
+function startForeignDebuggerOn(port: number): () => void {
+    const child = spawn(process.execPath, ["--inspect=127.0.0.1:" + String(port), "-e", "setInterval(() => {}, 1000);"], {
+        stdio: "ignore",
+    });
+
+    // 拉不起来就先把错留到下面“等端口上有人监听”那一步报，那里说得清是哪个端口、等了多久。
+    child.on("error", () => {});
+
+    return () => {
+        if (child.exitCode === null && child.signalCode === null) {
+            child.kill("SIGKILL");
+        }
+    };
 }
 
 function listBinFiles() {
@@ -732,14 +774,69 @@ async function runHostProject(label: string, binaryPath: string) {
 
     // 调试通道：调试客户端一连上就会拖慢同进程里的脚本装载，而后台线程装载脚本的用例（top-level、
     // reject）也在同一轮里跑，两件事挤一个进程会互相拖累，所以单独起一个进程测。
-    const debugOutput = await runWithFreeDebuggerPort(
-        `${label} debug channel`,
-        binaryPath,
-        ["--audio-driver", "Dummy", "--headless", "--path", projectPath, "res://tests/debug/Debug.tscn"],
-        { cwd: projectPath }
-    );
+    const debugOutput = await withFreeDebuggerPort(`${label} debug channel`, (port) => {
+        const output = runCommand(
+            `${label} debug channel`,
+            binaryPath,
+            ["--audio-driver", "Dummy", "--headless", "--path", projectPath, "res://tests/debug/Debug.tscn"],
+            { cwd: projectPath }
+        );
+
+        // 端口空着那一路：引擎报的监听地址必须就是给它的这个端口，而且是 Node 自己报的那份地址
+        // （带调试目标编号），不是引擎拼一个字符串糊上去的。
+        const listenLine = `node: DevTools listens on ws://127.0.0.1:${String(port)}/`;
+        if (!output.includes(listenLine)) {
+            throw new Error(
+                `${label} debug channel: 输出里找不到「${listenLine}」——引擎没把“调试口真的开了”报出来，` +
+                "或者报的地址不是给它的这个端口",
+            );
+        }
+
+        return output;
+    });
 
     assertProjectRunPassed(`${label} debug channel`, debugOutput);
+
+    // 调试口被别的进程占住：引擎不能装成“调试口已经开好了”。
+    // 先拿一个空闲端口，用一个真的 Node 调试器把它占走，再拿同一个端口起引擎：引擎那边必须
+    // 判失败、把哪个端口与原因写进日志，日志里不许出现那句“在监听”的谎报；场景那一边
+    // （res://tests/debug/DebugPortBusy.tscn）核对端口上那份调试口确实不是本进程的。
+    let busyPort = 0;
+    const busyOutput = await withFreeDebuggerPort(`${label} debug port busy`, async (port) => {
+        busyPort = port;
+        const stopOccupant = startForeignDebuggerOn(port);
+
+        try {
+            await waitForListener(port, `${label} debug port busy`);
+
+            return runCommand(
+                `${label} debug port busy`,
+                binaryPath,
+                ["--audio-driver", "Dummy", "--headless", "--path", projectPath, "res://tests/debug/DebugPortBusy.tscn"],
+                { cwd: projectPath }
+            );
+        } finally {
+            stopOccupant();
+        }
+    });
+
+    assertProjectRunPassed(`${label} debug port busy`, busyOutput);
+
+    // 谎报（“DevTools 在这个端口监听”）一旦出现，就说明引擎又回到“没绑上也报成功”的老毛病。
+    if (busyOutput.includes("DevTools listens on")) {
+        throw new Error(
+            `${label} debug port busy: 调试端口 ${String(busyPort)} 明明被别的进程占着，` +
+            "引擎的输出里却出现了「DevTools listens on」——调试口没真绑上，不该报这句",
+        );
+    }
+
+    // 失败原因得把“哪个端口、为什么”说全，只说一句“开不了”不够用。
+    const busyReasonLine = `node: the debugger did not start: 127.0.0.1:${String(busyPort)} is already in use`;
+    if (!busyOutput.includes(busyReasonLine)) {
+        throw new Error(
+            `${label} debug port busy: 输出里找不到「${busyReasonLine}」——引擎没把“这个端口拿不到、调试口没开成”报出来`,
+        );
+    }
 
     // 退出钩子：要验的是“引擎收摊之后发生了什么”（process.on('exit') 跑没跑、钩子里造的未处理
     // 拒结报没报出来），这些行在哨兵之后，只有把本场景当主场景单独起一个进程才看得见。
