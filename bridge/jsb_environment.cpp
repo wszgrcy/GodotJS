@@ -1348,6 +1348,11 @@ namespace jsb
         //TODO a dirty but approaching solution for hot-reloading
         this->check_internal_state();
         v8::Isolate* isolate = get_isolate();
+        // 这个入口由引擎那边进来（脚本资源被标成待重读之后，下一次用到这份脚本时重挂原型），
+        // 调用方不一定已经进入过 isolate：GDScript 里问一句 `script.can_instantiate()` 就会走到这里。
+        // 进上下文要先有「当前线程的 isolate」，没进入过就是拿空指针当 isolate 用，当场段错误。
+        // 从 JS 那边过来时已经进过了，重复进入同一个 isolate 是允许的，外层作用域不受影响。
+        v8::Isolate::Scope isolate_scope(isolate);
         v8::HandleScope handle_scope(isolate);
         v8::Local<v8::Context> context = context_.Get(isolate);
         v8::Context::Scope context_scope(context);
@@ -2065,6 +2070,11 @@ namespace jsb
             return;
         }
 
+        // 调用这个入口的不一定在 JS 调用栈上：编辑 REPL 工具条上的「Explicit GC」按钮是从
+        // GUI 回调里进来的，那时候当前线程还没进入过 isolate。Isolate 上的方法（连内部
+        // 的垃圾回收一起）要求当前线程已 enter，没进入过就是拿空的线程数据当 isolate 用，当场段错误。
+        // 从 JS 那边过来时已经进过了，重复进入同一个 isolate 是允许的。
+        v8::Isolate::Scope isolate_scope(isolate_);
 #if JSB_EXPOSE_GC_FOR_TESTING
         isolate_->RequestGarbageCollectionForTesting(v8::Isolate::kFullGarbageCollection);
 #else
