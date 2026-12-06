@@ -1,0 +1,8 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://tests/debug/test-debug-two-instances.ts" id="1_debug_two"]
+
+[node name="DebugTwoInstances" type="Node"]
+
+[node name="Runner" type="Node" parent="."]
+script = ExtResource("1_debug_two")

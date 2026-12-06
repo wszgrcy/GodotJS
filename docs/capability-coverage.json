@@ -396,7 +396,7 @@
     {
       "id": "debug-channel",
       "title": "调试通道（Chrome DevTools 协议）",
-      "note": "调试器不再自己实现，直接开 Node 自带的调试器。端口取值两份设置说得一致（游戏读项目设置 GodotJS/runtime/debugger/debugger_port，编辑器读 GodotJS/debugger/editor_port，工程的 project.godot 里写了同名项就以它为准）：0 = 引擎自己挑一个当下空闲的端口（新的默认值，多开引擎谁也不拦谁），填具体端口号 = 必须择到那个端口，被占用时引擎判失败并在日志里写清哪个端口与原因（Node 那边 open() 不报错、inspector.url() 照样给得出地址，谎报只靠引擎自己从端口那一侧核对才置得住），-1 = 不开。实际生效的地址用引擎日志里的「DevTools listens on」或脚本里的 jsb.get_debugger_url() 查。DevTools 协议握手与命令能收发，连上调试的是正在跑项目脚本的那份环境（每进程一个随机暗号 + 目标报回的端口必须是本进程这个），成功日志里报的地址必须是 Node 自己报的那一份。测试矩阵起引擎时仍然自己现挑一个具体端口写进测试工程的 override.cfg，把端口号本身也纳入核对；矩阵单独起进程跑这一项：调试客户端一连上会拖慢同进程里的脚本装载，跟后台线程装载脚本的用例挤一个进程会互相拖累。",
+      "note": "调试器不再自己实现，直接开 Node 自带的调试器。端口取值两份设置说得一致（游戏读项目设置 GodotJS/runtime/debugger/debugger_port，编辑器读 GodotJS/debugger/editor_port，工程的 project.godot 里写了同名项就以它为准）：0 = 引擎自己挑一个当下空闲的端口（新的默认值，多开引擎谁也不拦谁），填具体端口号 = 必须择到那个端口，被占用时引擎判失败并在日志里写清哪个端口与原因（Node 那边 open() 不报错、inspector.url() 照样给得出地址，谎报只靠引擎自己从端口那一侧核对才置得住），-1 = 不开。实际生效的地址用引擎日志里的「DevTools listens on」或脚本里的 jsb.get_debugger_url() 查。多开引擎这一路有专门的核对：矩阵同时起两份引擎（res://tests/debug/DebugTwoInstances.tscn），两边都不写端口、各自让引擎挑，互相等到对方到场后核对两边端口不同、各自端口上读回的暗号与进程号就是自己那份。DevTools 协议握手与命令能收发，连上调试的是正在跑项目脚本的那份环境（每进程一个随机暗号 + 目标报回的端口必须是本进程这个），成功日志里报的地址必须是 Node 自己报的那一份。测试矩阵起引擎时仍然自己现挑一个具体端口写进测试工程的 override.cfg，把端口号本身也纳入核对；矩阵单独起进程跑这一项：调试客户端一连上会拖慢同进程里的脚本装载，跟后台线程装载脚本的用例挤一个进程会互相拖累。",
       "runtimes": [
         "node"
       ],
@@ -425,6 +425,16 @@
           "kind": "matrix",
           "file": "scripts/test/run-runtime-matrix.mts",
           "evidence": "the debugger did not start"
+        },
+        {
+          "kind": "matrix",
+          "file": "scripts/test/run-runtime-matrix.mts",
+          "evidence": "res://tests/debug/DebugTwoInstances.tscn"
+        },
+        {
+          "kind": "matrix",
+          "file": "scripts/test/run-runtime-matrix.mts",
+          "evidence": "twoInstancesReports"
         },
         {
           "kind": "ui",

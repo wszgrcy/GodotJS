@@ -299,6 +299,40 @@ function startForeignDebuggerOn(port: number): () => void {
     };
 }
 
+/**
+ * 起一个引擎进程并收齐它的输出，给需要同时跑好几个引擎的用例用（runCommand 是等一个跑完才走下一个）。
+ *
+ * 退出码非 0 不在这里直接判死：输出一照样交回去，让调用处去读两边报的端口，否则一份出点事只能看到一个尾巴。
+ */
+function startEngineInstance(label: string, command: string, args: string[], options: RunCommandOptions = {}): Promise<{ output: string; status: number | null }> {
+    return new Promise((resolve, reject) => {
+        console.log(`\n[run] ${label}`);
+        console.log([command, ...args].join(" "));
+
+        const child = spawn(command, args, {
+            cwd: options.cwd ?? moduleRoot,
+            env: { ...process.env, ...(options.env ?? {}) },
+            stdio: ["ignore", "pipe", "pipe"],
+        });
+
+        let output = "";
+        child.stdout.setEncoding("utf-8");
+        child.stderr.setEncoding("utf-8");
+        child.stdout.on("data", (chunk: string) => {
+            output += chunk;
+        });
+        child.stderr.on("data", (chunk: string) => {
+            output += chunk;
+        });
+
+        child.on("error", (error) => reject(new Error(`${label} 没起起来：${String(error)}`)));
+        child.on("close", (status) => {
+            console.log(output.trimEnd());
+            resolve({ output, status });
+        });
+    });
+}
+
 function listBinFiles() {
     const binDir = godotBinDir();
 
@@ -747,6 +781,61 @@ async function runHostProject(label: string, binaryPath: string) {
             `${label} debug port busy: 输出里找不到「${busyReasonLine}」——引擎没把“这个端口拿不到、调试口没开成”报出来`,
         );
     }
+
+    // 多开引擎：同一台机器上同时开着两份引擎是常态（改代码的一份、跑测试的一份），两边的调试口
+    // 都得开起来，而且各开各的。这一步不写 override.cfg，端口就是默认的 0，让引擎自己挑。
+    // 两份进程在脚本里互相等到对方到场（等不到就判负），所以两边都跑过了就说明它们真的同时开着；
+    // 端口写死时这一步必红：后起的那份拿不到端口，调试口开不起来，也等不到对方。
+    const rendezvousDir = mkdtempSync(join(tmpdir(), "jsb-debug-two-"));
+    const twoInstancesArgs = [
+        "--audio-driver", "Dummy", "--headless", "--path", projectPath, "res://tests/debug/DebugTwoInstances.tscn",
+    ];
+
+    const twoInstances = await Promise.all([
+        startEngineInstance(`${label} debug two instances A`, binaryPath, twoInstancesArgs, {
+            cwd: projectPath,
+            env: { JSB_DEBUG_INSTANCE: "A", JSB_DEBUG_RENDEZVOUS: rendezvousDir },
+        }),
+        startEngineInstance(`${label} debug two instances B`, binaryPath, twoInstancesArgs, {
+            cwd: projectPath,
+            env: { JSB_DEBUG_INSTANCE: "B", JSB_DEBUG_RENDEZVOUS: rendezvousDir },
+        }),
+    ]);
+    rmSync(rendezvousDir, { recursive: true, force: true });
+
+    const twoInstancesReports: Array<{ tag: string; port: number; peerTag: string; peerPort: number }> = [];
+
+    for (const [index, instance] of twoInstances.entries()) {
+        const name = index === 0 ? "A" : "B";
+
+        if (instance.status !== 0) {
+            throw new Error(
+                `${label} debug two instances ${name}: 退出码 ${String(instance.status)}——多开引擎时这一份没能把自己的调试口开起来（见上面它的输出）`,
+            );
+        }
+
+        assertProjectRunPassed(`${label} debug two instances ${name}`, instance.output);
+
+        const report = /TWO-INSTANCE (\S+) pid=\d+ port=(\d+) peer=(\S+) peer_port=(\d+)/.exec(instance.output);
+        if (report === null) {
+            throw new Error(`${label} debug two instances ${name}: 输出里找不到「TWO-INSTANCE ... port=... peer_port=...」那行，两边没把各自的端口报出来`);
+        }
+
+        twoInstancesReports.push({ tag: report[1], port: Number(report[2]), peerTag: report[3], peerPort: Number(report[4]) });
+    }
+
+    const [reportA, reportB] = twoInstancesReports;
+    if (reportA.port === reportB.port) {
+        throw new Error(`${label} debug two instances: 两份引擎的调试口开在同一个端口 ${String(reportA.port)}，引擎挑端口时没躲开已经在用的端口`);
+    }
+    // 两边看到的对方端口必须是对方自己报的那个号，认错了人（比如都连到了自己）就不算数。
+    if (reportA.peerTag === reportA.tag || reportA.peerPort !== reportB.port || reportB.peerTag === reportB.tag || reportB.peerPort !== reportA.port) {
+        throw new Error(
+            `${label} debug two instances: 两份引擎没认对对方 —— A(${String(reportA.port)}) 说对方是 ${reportA.peerTag}:${String(reportA.peerPort)}，` +
+            `B(${String(reportB.port)}) 说对方是 ${reportB.peerTag}:${String(reportB.peerPort)}`,
+        );
+    }
+    console.log(`${label} debug two instances: 两份引擎各自开到 ${String(reportA.port)} / ${String(reportB.port)}，互相也只认得对方的那个端口`);
 
     // 退出钩子：要验的是“引擎收摊之后发生了什么”（process.on('exit') 跑没跑、钩子里造的未处理
     // 拒结报没报出来），这些行在哨兵之后，只有把本场景当主场景单独起一个进程才看得见。
