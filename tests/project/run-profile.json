@@ -25,5 +25,15 @@
     { "path": "res://tests/shadow/", "reason": "Shadow 环境的线程身份" },
     { "path": "res://tests/reject/", "reason": "require 报错文本按 Node 的加载器写" },
     { "path": "res://tests/esm/", "reason": "这批素材是给 Node 的模块解析准备的：无后缀说明符、裸名、故意抛错的模块、永远等不到的顶层 await。预载会照着清单挨个 import，把它们列进去就会把启动卡住或报出一堆故意的错" }
+  ],
+  "expectedErrors": [
+    {
+      "contains": "Failed to call: get_name. Bad this",
+      "reason": "naming 套件故意在 prototype 上读 name，验证它和 position 等绑定属性行为一致；异常由测试自己接住，引擎仍会记一行错误日志"
+    },
+    {
+      "contains": "Failed to call: get_position. Bad this",
+      "reason": "同上：naming 套件拿 prototype.position 当 name 行为的参照组"
+    }
   ]
 }

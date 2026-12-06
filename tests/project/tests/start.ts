@@ -109,7 +109,8 @@ function checkProfile(profile: RunProfile, runtime: Runtime): string[] {
 			}
 		}
 		if (suite.runtimes.includes(runtime)) {
-			if (!gd.FileAccess.file_exists(suite.scene)) {
+			// 导出的包里 .tscn 是以 .remap 的形式存的，FileAccess 认不到原路径，得问 ResourceLoader
+			if (!gd.ResourceLoader.exists(suite.scene)) {
 				problems.push(`${suite.scene} 说自己在 ${runtime} 这档跑，但场景文件不在`);
 			}
 			continue;

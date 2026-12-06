@@ -722,6 +722,12 @@ class CdpPipeClient {
 const webAccidentPatterns = [
     /^Uncaught(\s+\(in\s+promise\))?\b/i,
     /\[jsb\]\[Error\]/,
+    // 脚本里抛出来、被桥接层吐掉的异常：测试工程的哨兵不会因为它而失败，
+    // 所以得在这儿认下来，不然用例挂了却看起来一切正常。
+    /throwing an error in native execution context/,
+    /NewCFunction\.call_function error/,
+    // 引擎调脚本方法调不通（Bad this / 方法不存在）
+    /Failed to call: /,
 ];
 
 // 浏览器自己报的取资源失败。JS 那边同样会报一次带栈的异常，这边只是浏览器的抹平报告，
@@ -736,12 +742,14 @@ const webNoisePatterns = [
 interface NodeOnlyExceptionRule {
     /** 这条路径在浏览器里会出现的两种名字：引擎风格的 res://...，和发布包里的文件地址 */
     needle: string;
-    why: string;
+    expectedBy: string;
 }
 
 /**
- * 从测试工程的分档清单生成“这些报错是测试素材故意造的”的名单。
- * 清单里登记了哪些东西只在 Node 跑，那它们报的错就是预料中的，不能当事故。
+ * 从测试工程的分档清单生成“这些报错是预料中的”名单。两个来源：
+ * - nodeOnlyPaths：只在 Node 跑的素材（比如会故意抛错的 esm/ 文件），浏览器里它们报错就是预料中的；
+ * - expectedErrors：套件故意踩出来的引擎错误（跟 run 档无关）。
+ * 鼓单里没登记到的报错一律当真事故处理。
  */
 function readNodeOnlyExceptionRules(): NodeOnlyExceptionRule[] {
     const profilePath = join(projectPath, "run-profile.json");
@@ -750,7 +758,10 @@ function readNodeOnlyExceptionRules(): NodeOnlyExceptionRule[] {
         throw new Error(`the test project has no ${profilePath}; without the run profile the browser tier cannot tell an intentional fixture error apart from a real accident`);
     }
 
-    const profile = JSON.parse(readFileSync(profilePath, "utf-8")) as { nodeOnlyPaths?: { path?: string; reason?: string }[] };
+    const profile = JSON.parse(readFileSync(profilePath, "utf-8")) as {
+        nodeOnlyPaths?: { path?: string; reason?: string }[];
+        expectedErrors?: { contains?: string; reason?: string }[];
+    };
     const rules: NodeOnlyExceptionRule[] = [];
 
     for (const entry of profile.nodeOnlyPaths ?? []) {
@@ -764,8 +775,21 @@ function readNodeOnlyExceptionRules(): NodeOnlyExceptionRule[] {
             ? entry.reason
             : "(分档清单里这条没写理由)";
         const tail = path.startsWith("res://") ? path.slice("res://".length) : path;
-        rules.push({ needle: path, why: `${path}：${reason}` });
-        rules.push({ needle: `godotjs/res/${tail}`, why: `${path}：${reason}` });
+        rules.push({ needle: path, expectedBy: `nodeOnlyPaths ${path}：${reason}` });
+        rules.push({ needle: `godotjs/res/${tail}`, expectedBy: `nodeOnlyPaths ${path}：${reason}` });
+    }
+
+    for (const entry of profile.expectedErrors ?? []) {
+        const contains = typeof entry.contains === "string" ? entry.contains : "";
+
+        if (contains.length === 0) {
+            continue;
+        }
+
+        const reason = typeof entry.reason === "string" && entry.reason.length > 0
+            ? entry.reason
+            : "(分档清单里这条没写理由)";
+        rules.push({ needle: contains, expectedBy: `expectedErrors ${contains}：${reason}` });
     }
 
     return rules;
@@ -817,7 +841,23 @@ async function runWebProject(label: string, exportBinaryPath: string, templatePa
             return;
         }
         const rule = accidentRules.find((candidate) => text.includes(candidate.needle));
-        accidents.push({ text, expectedBy: rule?.why ?? null });
+        accidents.push({ text, expectedBy: rule?.expectedBy ?? null });
+    }
+
+    // 一条报错常是多行：首行只有“exception thrown in function:”，出事的文件在后面的堆栈里。
+    // 按清单对号要看整段，所以这里攒着，隔一帧再定案（下一行进来时先并进来）。
+    const pendingAccidents = new Set<string>();
+    let accidentTimer: ReturnType<typeof setTimeout> | null = null;
+    function queueAccident(line: string) {
+        pendingAccidents.add(line);
+        if (accidentTimer) return;
+        accidentTimer = setTimeout(() => {
+            accidentTimer = null;
+            for (const entry of pendingAccidents) {
+                noteAccident(entry);
+            }
+            pendingAccidents.clear();
+        }, 300);
     }
 
     function watchConsole(line: string) {
@@ -834,6 +874,15 @@ async function runWebProject(label: string, exportBinaryPath: string, templatePa
         }
 
         if (line.includes(testSentinel)) {
+            // 先把还在等堆栈的报错并入，再下结论。
+            if (accidentTimer) {
+                clearTimeout(accidentTimer);
+                accidentTimer = null;
+            }
+            for (const entry of pendingAccidents) {
+                noteAccident(entry);
+            }
+            pendingAccidents.clear();
             finishByAccidentVerdict();
             return;
         }
@@ -846,7 +895,7 @@ async function runWebProject(label: string, exportBinaryPath: string, templatePa
         }
 
         if (webAccidentPatterns.some((pattern) => pattern.test(line))) {
-            noteAccident(line);
+            queueAccident(line);
         }
     }
 
@@ -1125,8 +1174,16 @@ async function runWebProject(label: string, exportBinaryPath: string, templatePa
         });
     } finally {
         await staticServer.close();
+        // Chrome 退干净之前它那个临时个人页里还有文件在写，这时候删目录会报 ENOTEMPTY。
         browser.kill("SIGTERM");
-        rmSync(browserProfileDir, { recursive: true, force: true });
+        await new Promise<void>((resolve) => {
+            const waitExit = setTimeout(resolve, 5000);
+            browser.once("exit", () => {
+                clearTimeout(waitExit);
+                resolve();
+            });
+        });
+        rmSync(browserProfileDir, { recursive: true, force: true, maxRetries: 5, maxRetryTime: 3000 });
     }
 }
 
@@ -1209,19 +1266,26 @@ function buildWebRuntime(runtimeName: string) {
             throw new Error(`GODOTJS_WEB_TEMPLATE points at a missing file: ${prebuilt}`);
         }
 
+        console.log(`[web template] ${prebuilt} (GODOTJS_WEB_TEMPLATE)`);
+
         return prebuilt;
     }
 
     const expectedTemplatePath = join(godotBinDir(), expectedWebTemplateNameForRuntime(runtimeName));
 
     if (skipBuilds) {
-        const targetPath = join(testsBinDir, targetName);
+        // 引擎产物目录与 tests/bin 可能各有一份（CI 只往 tests/bin 放，本地两边都有）。
+        // 拿错旧的那份时，测的就不是手头这份代码了，所以挑新的一份用，并且把用了哪份说出来。
+        const candidates = [expectedTemplatePath, join(testsBinDir, targetName)].filter((path) => existsSync(path));
 
-        if (!existsSync(targetPath)) {
+        if (candidates.length === 0) {
             throw new Error(`failed to locate copied ${runtimeName} web template`);
         }
 
-        return targetPath;
+        const newest = candidates.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
+        console.log(`[web template] ${newest}${candidates.length > 1 ? " (两份取新的，另一份在 " + candidates.find((p) => p !== newest) + ")" : ""}`);
+
+        return newest;
     }
 
     const args = [
