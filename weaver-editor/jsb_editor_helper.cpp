@@ -426,5 +426,14 @@ Dictionary GodotJSEditorHelper::get_scene_nodes(const String& p_path)
 
 void GodotJSEditorHelper::show_toast(const String& p_text, int p_severity)
 {
-    EditorToaster::get_singleton()->popup_str(p_text, (EditorToaster::Severity) p_severity);
+    // 提示气泡控件是编辑器底栏建的，启动阶段和退出阶段它可能还不存在（或已被释放）。
+    // 这时候直接解引用会把编辑器直接弄崩，所以退化成往日志里写一行。
+    EditorToaster *toaster = EditorToaster::get_singleton();
+    if (toaster == nullptr)
+    {
+        WARN_PRINT(vformat("GodotJS: %s", p_text));
+        return;
+    }
+
+    toaster->popup_str(p_text, (EditorToaster::Severity) p_severity);
 }
