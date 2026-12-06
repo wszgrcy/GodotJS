@@ -83,7 +83,7 @@ StringName GodotJSScript::get_instance_base_type() const
     return is_valid() ? script_class_info_.native_class_name : StringName();
 }
 
-ScriptInstance* GodotJSScript::instance_and_native_object_create(const v8::Local<v8::Object>& p_this, bool p_is_temp_allowed)
+ScriptInstance* GodotJSScript::instance_and_native_object_create(const v8::Local<v8::Object>& p_this, jsb::Environment* p_env)
 {
     ensure_module_loaded();
     if (jsb_unlikely(!loaded_ || !_is_valid()))
@@ -95,7 +95,7 @@ ScriptInstance* GodotJSScript::instance_and_native_object_create(const v8::Local
     jsb_check(loaded_);
 
     Object* owner = ClassDB::instantiate(script_class_info_.native_class_name);
-    ScriptInstance* instance = instance_create(p_this, owner, p_is_temp_allowed);
+    ScriptInstance* instance = instance_create(p_this, owner, p_env);
     if (!instance)
     {
         memdelete(owner);
@@ -103,7 +103,7 @@ ScriptInstance* GodotJSScript::instance_and_native_object_create(const v8::Local
     return instance;
 }
 
-ScriptInstance* GodotJSScript::instance_create(const v8::Local<v8::Object>& p_this, Object* p_owner, bool p_is_temp_allowed)
+ScriptInstance* GodotJSScript::instance_create(const v8::Local<v8::Object>& p_this, Object* p_owner, jsb::Environment* p_env)
 {
     ensure_module_loaded();
     if (jsb_unlikely(!loaded_ || !_is_valid()))
@@ -114,7 +114,10 @@ ScriptInstance* GodotJSScript::instance_create(const v8::Local<v8::Object>& p_th
     jsb_check(_is_valid());
     jsb_check(loaded_);
 
-    jsb::JSEnvironment env(get_path(), p_is_temp_allowed);
+    // 实例建在“正在构造这个对象的那份环境”里，不另要一份：后台线程上另要一份往往要到环境池里
+    // 另一份，那份环境里这个模块还没读过，顶层代码就会在那份环境里再跑一遍
+    jsb_ensuref(p_env != nullptr, "no Environment given to instantiate %s", get_path());
+    jsb::Environment* env = p_env;
     jsb::LoadedScript* module = nullptr;
     const Error err = env->load(script_class_info_.module_id, &module);
     jsb_ensuref(module && err == OK, "JS Module not found: %s", script_class_info_.module_id);
@@ -125,7 +128,7 @@ ScriptInstance* GodotJSScript::instance_create(const v8::Local<v8::Object>& p_th
 
     instance->owner_ = p_owner;
     instance->script_ = Ref(this); // must set before 'set_script_instance'
-    instance->env_ = env;
+    instance->env_ = env->shared_from_this();
     instance->class_id_ = module->script_class_id;
     instance->owner_->set_script_instance(instance);
 

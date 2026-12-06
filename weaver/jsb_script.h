@@ -69,10 +69,13 @@ public:
     void load_module_if_missing();
 
     // Creates a ScriptInstance (for an existing Godot native object) and associates the ScriptInstance with an existing JS object (instance of the script's JS class).
-    ScriptInstance* instance_create(const v8::Local<v8::Object>& p_this, Object* p_owner, bool p_is_temp_allowed);
+    // @param p_env 正在构造这个对象的那份环境。实例只能建在这份环境里：后台线程上另要一份
+    //              往往要到环境池里另一份，那份环境里这个模块还没读过，同一份顶层代码会被再执行一遍。
+    ScriptInstance* instance_create(const v8::Local<v8::Object>& p_this, Object* p_owner, jsb::Environment* p_env);
 
     // Creates a ScriptInstance (and a NEW Godot native object) and associates the ScriptInstance with an existing JS object (instance of the script's JS class).
-    ScriptInstance* instance_and_native_object_create(const v8::Local<v8::Object>& p_this, bool p_is_temp_allowed);
+    // @param p_env 同 instance_create：由“正在跑这个类的构造函数”的那份环境递进来。
+    ScriptInstance* instance_and_native_object_create(const v8::Local<v8::Object>& p_this, jsb::Environment* p_env);
 
     // Creates a ScriptInstance and associates it with a newly constructed JS object (instance of script's class).
     ScriptInstance* instance_construct(Object* p_this, bool p_is_temp_allowed, const Variant **p_args = nullptr, int p_argcount = 0);

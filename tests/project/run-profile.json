@@ -13,6 +13,7 @@
     { "scene": "res://tests/node-loader/NodeLoader.tscn", "runtimes": ["node"], "reason": "整套测的都是 Node 的 require 与模块解析：module.paths、NODE_PATH、目录 index、require.main、CommonJS 与 ESM 的互操作，还有等不到的顶层 await；浏览器把这些交给了原生 import，语义对不齐的部分本来就该由浏览器明确报错" },
     { "scene": "res://tests/worker/Worker.tscn", "runtimes": ["node"], "reason": "用例用 node:worker_threads 起线程跑代码：浏览器没有 Node 的内建模块，也没有那套线程模型" },
     { "scene": "res://tests/shadow/Shadow.tscn", "runtimes": ["node"], "reason": "用例读的是 Shadow 环境里的线程身份（node:worker_threads 的 threadId/isMainAtEntry）：浏览器构建没有 Shadow 环境，那份身份是问不出来的" },
+    { "scene": "res://tests/top-level/TopLevel.tscn", "runtimes": ["node"], "reason": "用例靠 GDScript 起后台线程去装载脚本，让读脚本的那份环境换成 Shadow；浏览器构建既没有那条线程也没有 Shadow 环境" },
     { "scene": "res://tests/reject/Reject.tscn", "runtimes": ["node"], "reason": "整套都是「require 用错了要报得清楚」那批断言，报的内容按 Node 的 CommonJS 加载器写；浏览器里的 require 只会报「请改用 import」，两边的报错文本对不上" }
   ],
   "nodeOnlyPaths": [
@@ -23,6 +24,7 @@
     { "path": "res://tests/node-loader/", "reason": "Node 的 require 与模块解析语义" },
     { "path": "res://tests/worker/", "reason": "node:worker_threads" },
     { "path": "res://tests/shadow/", "reason": "Shadow 环境的线程身份" },
+    { "path": "res://tests/top-level/", "reason": "用例要在 GDScript 起的后台线程上装载脚本，浏览器构建跑不了那部分" },
     { "path": "res://tests/reject/", "reason": "require 报错文本按 Node 的加载器写" },
     { "path": "res://tests/esm/", "reason": "这批素材是给 Node 的模块解析准备的：无后缀说明符、裸名、故意抛错的模块、永远等不到的顶层 await。预载会照着清单挨个 import，把它们列进去就会把启动卡住或报出一堆故意的错" }
   ],

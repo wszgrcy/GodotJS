@@ -1,0 +1,10 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://tests/top-level/test-top-level.ts" id="1_toplevel"]
+[ext_resource type="Script" path="res://tests/top-level/scan-top-level.gd" id="2_scan"]
+
+[node name="TopLevel" type="Node"]
+script = ExtResource("1_toplevel")
+
+[node name="Scanner" type="Node" parent="."]
+script = ExtResource("2_scan")
