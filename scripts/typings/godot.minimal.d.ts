@@ -18,6 +18,8 @@ declare module "godot-jsb" {
 
     const DEV_ENABLED: boolean;
     const TOOLS_ENABLED: boolean;
+    /** 引擎是不是 debug 构建（`DEBUG_ENABLED`）。跟 `DEV_ENABLED` 一样是编译期定下来的，运行改不了。 */
+    const DEBUG_ENABLED: boolean;
 
     /** version of GodotJS */
     const version: string;

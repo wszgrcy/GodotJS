@@ -1617,8 +1617,13 @@ async function main(): Promise<void> {
     ensureDir(testsBinDir);
     const results: TestResult[] = [];
 
-    // 先校能力清单：它只是些文本对应关系，几毫秒的贵，但清单骗人时后面跑得再久也没意义。
+    // 先校能力清单：它只是些文本对应关系，几毫秒的事，但清单骗人时后面跑得再久也没意义。
     runCommand("check capability coverage", process.execPath, [join(moduleRoot, "scripts", "test", "check-capability-coverage.mts")], {
+        cwd: moduleRoot,
+    });
+
+    // 类型声明核对也是纯源码比对：说明书里留着已删接口、或者漏了新接口，都在这里拦住。
+    runCommand("check typings alignment", process.execPath, [join(moduleRoot, "scripts", "test", "check-typings-alignment.mts")], {
         cwd: moduleRoot,
     });
 

@@ -13,270 +13,478 @@
       "id": "scene-script",
       "title": "挂在节点上的脚本（场景脚本）",
       "note": "场景里 script = ExtResource(...) 指一个 .ts/.js，引擎装载它、按类建节点实例，继承关系与生命周期（_ready 等）照常。这是最常用的入口，坏了等于整个模块不能用。",
-      "runtimes": ["node", "web"],
+      "runtimes": [
+        "node",
+        "web"
+      ],
       "checks": [
-        { "kind": "scene", "scene": "res://tests/extend/Extend.tscn", "evidence": "TestExtend ready" }
+        {
+          "kind": "scene",
+          "scene": "res://tests/extend/Extend.tscn",
+          "evidence": "TestExtend ready"
+        }
       ]
     },
     {
       "id": "script-class-three-ways",
       "title": "同一个脚本类：静态 import / 动态 import / require 拿到的必须是同一个",
       "note": "脚本类既能被 GDScript 装载，也能被 JS 侧三种写法引入；三条路算出两份类的话，instanceof、类静态属性、脚本属性登记全会错。只在 Node 档测：浏览器里没有 require。",
-      "runtimes": ["node"],
+      "runtimes": [
+        "node"
+      ],
       "checks": [
-        { "kind": "scene", "scene": "res://tests/script-class/ScriptClass.tscn", "evidence": "脚本能加载" }
+        {
+          "kind": "scene",
+          "scene": "res://tests/script-class/ScriptClass.tscn",
+          "evidence": "脚本能加载"
+        }
       ]
     },
     {
       "id": "module-single-instance",
       "title": "一个模块只跑一遍，多个入口拿到的是同一份导出",
       "note": "模块级状态（配置表、注册表、单例对象）靠这条才成立；同一个文件被装两遍就会出现两份状态，写一边读另一边对不上。",
-      "runtimes": ["node", "web"],
+      "runtimes": [
+        "node",
+        "web"
+      ],
       "checks": [
-        { "kind": "scene", "scene": "res://tests/singleton/Singleton.tscn", "evidence": "Test singleton read" }
+        {
+          "kind": "scene",
+          "scene": "res://tests/singleton/Singleton.tscn",
+          "evidence": "Test singleton read"
+        }
       ]
     },
     {
       "id": "gd-js-interop",
       "title": "GDScript 与 JS 互相调用",
       "note": "JS 装载 GDScript 脚本（实例化、调方法、读写属性、搬 Vector2、用 Callable 回调 JS 的方法、把 GDScript 信号连到 JS 方法），以及 GDScript 装载 JS 脚本（Script.new() 建实例、读写脚本属性、把信号连到 JS 方法）。GDScript 是既有语言，JS 侧无权改变它的调用形状。",
-      "runtimes": ["node", "web"],
+      "runtimes": [
+        "node",
+        "web"
+      ],
       "checks": [
-        { "kind": "scene", "scene": "res://tests/interop/Interop.tscn", "evidence": "GDScript 用 Callable 回调 JS 的方法" }
+        {
+          "kind": "scene",
+          "scene": "res://tests/interop/Interop.tscn",
+          "evidence": "GDScript 用 Callable 回调 JS 的方法"
+        }
       ]
     },
     {
       "id": "script-properties",
       "title": "脚本属性（登记给引擎的属性）",
       "note": "JS 脚本登记脚本属性后，属性要出现在属性列表里、能被 set/get、非法登记（没写名字、名字空串）要明确拒绝。编辑器与存档系统都按这份属性列表工作。",
-      "runtimes": ["node", "web"],
+      "runtimes": [
+        "node",
+        "web"
+      ],
       "checks": [
-        { "kind": "scene", "scene": "res://tests/script-property/ScriptProperty.tscn", "evidence": "没写 name 的登记被拒绝" }
+        {
+          "kind": "scene",
+          "scene": "res://tests/script-property/ScriptProperty.tscn",
+          "evidence": "没写 name 的登记被拒绝"
+        }
       ]
     },
     {
       "id": "js-resource-class",
       "title": "用 JS 写 Resource 子类，并能在 .tres 里用",
       "note": "数据驱动靠的就是它：脚本类继承 Resource，导出的字段能在编辑器里编辑、能存成 .tres 再装载回来。",
-      "runtimes": ["node", "web"],
+      "runtimes": [
+        "node",
+        "web"
+      ],
       "checks": [
-        { "kind": "scene", "scene": "res://tests/resource/Resource.tscn", "evidence": "Mage stats:" }
+        {
+          "kind": "scene",
+          "scene": "res://tests/resource/Resource.tscn",
+          "evidence": "Mage stats:"
+        }
       ]
     },
     {
       "id": "node-name",
       "title": "节点名字：.name 读写的是引擎里那份名字",
       "note": "读名字用 node.name，改名用 node.name = 或 set_name()，两种写法动的是同一个引擎字段。名字是节点路径、存档、UI 查找的依据。",
-      "runtimes": ["node", "web"],
+      "runtimes": [
+        "node",
+        "web"
+      ],
       "checks": [
-        { "kind": "scene", "scene": "res://tests/naming/Naming.tscn", "evidence": "set_name 之后 .name 读到引擎名" }
+        {
+          "kind": "scene",
+          "scene": "res://tests/naming/Naming.tscn",
+          "evidence": "set_name 之后 .name 读到引擎名"
+        }
       ]
     },
     {
       "id": "typescript-strip-only",
       "title": ".ts 直接跑：Node 的类型剥离（只剥不转译）",
       "note": "引擎读 .ts 时把类型剥掉就能跑，没有编译产物环节。代价是 enum、装饰器这类必须转译才能跑的写法会报 Node 的原话，用例守的就是这条边界（不许我们偷偷兜掉）。浏览器档也要剥类型，那一步是导出器做的，由 web-pack-export 那条看着。",
-      "runtimes": ["node"],
+      "runtimes": [
+        "node"
+      ],
       "checks": [
-        { "kind": "scene", "scene": "res://tests/node-loader/NodeLoader.tscn", "evidence": "strip-only mode" }
+        {
+          "kind": "scene",
+          "scene": "res://tests/node-loader/NodeLoader.tscn",
+          "evidence": "strip-only mode"
+        }
       ]
     },
     {
       "id": "node-require-and-resolution",
       "title": "Node 的 require 与模块解析",
       "note": "相对路径后缀猜测、目录 index、module.paths、NODE_PATH、require.main、node_modules、.d.ts 不当脚本装载，全部交给 Node 的加载器，我们自己不实现第二套。",
-      "runtimes": ["node"],
+      "runtimes": [
+        "node"
+      ],
       "checks": [
-        { "kind": "scene", "scene": "res://tests/node-loader/NodeLoader.tscn", "evidence": "引擎不把 .d.ts 当脚本资源" }
+        {
+          "kind": "scene",
+          "scene": "res://tests/node-loader/NodeLoader.tscn",
+          "evidence": "引擎不把 .d.ts 当脚本资源"
+        }
       ]
     },
     {
       "id": "node-builtin-modules",
       "title": "Node 内置模块（node:fs / node:path / node:module 这些）",
       "note": "内置模块是真 Node 给的，不是我们自己写的替代品；node: 前缀与不带前缀两种写法都要能取到。",
-      "runtimes": ["node"],
+      "runtimes": [
+        "node"
+      ],
       "checks": [
-        { "kind": "scene", "scene": "res://tests/node-loader/NodeLoader.tscn", "evidence": "node:module 提供 createRequire" }
+        {
+          "kind": "scene",
+          "scene": "res://tests/node-loader/NodeLoader.tscn",
+          "evidence": "node:module 提供 createRequire"
+        }
       ]
     },
     {
       "id": "esm-graph",
       "title": "原生 ES 模块（.mjs）：循环依赖、动态 import、import.meta、模块身份",
       "note": "工程里的 .mjs 与 npm 包的 ESM 入口走这条路。模块身份（同一文件只一份）与循环依赖的半初始化导出都由 Node 负责。",
-      "runtimes": ["node"],
+      "runtimes": [
+        "node"
+      ],
       "checks": [
-        { "kind": "scene", "scene": "res://tests/node-loader/NodeLoader.tscn", "evidence": "tests/esm/meta.mjs" }
+        {
+          "kind": "scene",
+          "scene": "res://tests/node-loader/NodeLoader.tscn",
+          "evidence": "tests/esm/meta.mjs"
+        }
       ]
     },
     {
       "id": "package-exports-imports",
       "title": "npm 包的 package.json 导出口（exports / imports / main）",
       "note": "包的入口、声明过的子路径、`#` 开头的内部说明符都要按 package.json 解析得到。res://pkg-fixtures/fx-pkg 就是专门喂这组的素材，其中 internal.js 只能从 imports 那条路走到，是依赖收集最容易漏的一份。",
-      "runtimes": ["node"],
+      "runtimes": [
+        "node"
+      ],
       "checks": [
-        { "kind": "scene", "scene": "res://tests/node-loader/NodeLoader.tscn", "evidence": "包的入口走 package.json 的 exports" }
+        {
+          "kind": "scene",
+          "scene": "res://tests/node-loader/NodeLoader.tscn",
+          "evidence": "包的入口走 package.json 的 exports"
+        }
       ]
     },
     {
       "id": "npm-package",
       "title": "工程 node_modules 里的真 npm 包",
       "note": "装一个真的 npm 包（papaparse）import 进来用。浏览器档不覆盖：导出器碰到 node_modules 里的文件会明确跳过（浏览器的模块解析读不到 .pck 里的包）。",
-      "runtimes": ["node"],
+      "runtimes": [
+        "node"
+      ],
       "checks": [
-        { "kind": "scene", "scene": "res://tests/papaparse/Papaparse.tscn", "evidence": "res://config/test.notcsv" }
+        {
+          "kind": "scene",
+          "scene": "res://tests/papaparse/Papaparse.tscn",
+          "evidence": "res://config/test.notcsv"
+        }
       ]
     },
     {
       "id": "worker-threads",
       "title": "Node 工作线程（node:worker_threads）",
       "note": "起一条线程跑 JS 并把结果送回主线程，等结果期间主线程照常出帧。用来验证 JS 侧的异步等待没有把主线程钉住。",
-      "runtimes": ["node"],
+      "runtimes": [
+        "node"
+      ],
       "checks": [
-        { "kind": "scene", "scene": "res://tests/worker/Worker.tscn", "evidence": "node worker_threads roundtrip ok" }
+        {
+          "kind": "scene",
+          "scene": "res://tests/worker/Worker.tscn",
+          "evidence": "node worker_threads roundtrip ok"
+        }
       ]
     },
     {
       "id": "shadow-environment",
       "title": "Shadow 环境（给后台线程用的那份 JS 环境）",
       "note": "同一段代码在另一条线程的环境里能跑：能装载脚本、能读类信息、线程身份（threadId / 是否主线程）问得出来。",
-      "runtimes": ["node"],
+      "runtimes": [
+        "node"
+      ],
       "checks": [
-        { "kind": "scene", "scene": "res://tests/shadow/Shadow.tscn", "evidence": "后台线程真的换了线程" }
+        {
+          "kind": "scene",
+          "scene": "res://tests/shadow/Shadow.tscn",
+          "evidence": "后台线程真的换了线程"
+        }
       ]
     },
     {
       "id": "background-thread-load",
       "title": "后台线程装载脚本 + 顶层代码只跑一遍",
       "note": "GDScript 起后台线程去装载脚本（读它的那份环境换成 Shadow），装载结果回主线程；模块顶层代码在全程只执行一次，不因两条线程各自装载而跑两遍。",
-      "runtimes": ["node"],
+      "runtimes": [
+        "node"
+      ],
       "checks": [
-        { "kind": "scene", "scene": "res://tests/top-level/TopLevel.tscn", "evidence": "探针装出来的是脚本类" }
+        {
+          "kind": "scene",
+          "scene": "res://tests/top-level/TopLevel.tscn",
+          "evidence": "探针装出来的是脚本类"
+        }
       ]
     },
     {
       "id": "unhandled-rejection",
       "title": "未处理的 Promise 拒结与未捕获异常",
       "note": "没人接的拒结要报进引擎日志且只报一次，主线程与 Shadow 环境里都一样；require 用错的报错文本也归这组守着。",
-      "runtimes": ["node"],
+      "runtimes": [
+        "node"
+      ],
       "checks": [
-        { "kind": "scene", "scene": "res://tests/reject/Reject.tscn", "evidence": "没人接的拒结报进了引擎日志" }
+        {
+          "kind": "scene",
+          "scene": "res://tests/reject/Reject.tscn",
+          "evidence": "没人接的拒结报进了引擎日志"
+        }
       ]
     },
     {
       "id": "timer-clock",
       "title": "定时器时钟（setTimeout / setInterval）",
       "note": "延时按真实时间推进，卡顿期间流逝的时间会算进首次延时，clearInterval 之后不再触发。矩阵里另有一步单独起进程跑它（见 run-runtime-matrix.mts 的 timer clock）。",
-      "runtimes": ["node", "web"],
+      "runtimes": [
+        "node",
+        "web"
+      ],
       "checks": [
-        { "kind": "scene", "scene": "res://tests/timer/TimerClock.tscn", "evidence": "setInterval(40ms) 按次数推进" }
+        {
+          "kind": "scene",
+          "scene": "res://tests/timer/TimerClock.tscn",
+          "evidence": "setInterval(40ms) 按次数推进"
+        }
       ]
     },
     {
       "id": "os-execute",
       "title": "OS.execute 拉起外部进程",
       "note": "脚本能调 OS.execute 跑外部命令并拿到输出与退出码。浏览器档没有可执行的进程，这条只在 Node 档测。",
-      "runtimes": ["node"],
+      "runtimes": [
+        "node"
+      ],
       "checks": [
-        { "kind": "scene", "scene": "res://tests/os-executor/OSExecutor.tscn", "evidence": "gd.OS.execute" }
+        {
+          "kind": "scene",
+          "scene": "res://tests/os-executor/OSExecutor.tscn",
+          "evidence": "gd.OS.execute"
+        }
       ]
     },
     {
       "id": "intl-and-icu",
       "title": "Intl 与 Unicode 属性正则",
       "note": "Intl（排序、数字格式、分段、本地化日期）依赖 ICU 数据文件 icudtl.dat；`\\p{Script=Han}` 这类 Unicode 属性正则读的是 V8 内置的字符属性表，不需要数据文件。不支持它的引擎会在解析期就抛异常，整个模块加载失败，所以这条要在运行期钉住。",
-      "runtimes": ["node", "web"],
+      "runtimes": [
+        "node",
+        "web"
+      ],
       "checks": [
-        { "kind": "scene", "scene": "res://tests/intl/Intl.tscn", "evidence": "不匹配拉丁字母" }
+        {
+          "kind": "scene",
+          "scene": "res://tests/intl/Intl.tscn",
+          "evidence": "不匹配拉丁字母"
+        }
       ]
     },
     {
       "id": "console-to-engine-log",
       "title": "脚本的 console 输出接到引擎日志",
       "note": "console.log/warn/error 的内容要出现在进程输出里。测试矩阵就是靠读进程输出里的断言文本与哨兵判成败，这条断了整套测试都判不了。",
-      "runtimes": ["node", "web"],
+      "runtimes": [
+        "node",
+        "web"
+      ],
       "checks": [
-        { "kind": "matrix", "file": "scripts/test/run-runtime-matrix.mts", "evidence": "GODOTJS_TEST_PROJECT_COMPLETED" }
+        {
+          "kind": "matrix",
+          "file": "scripts/test/run-runtime-matrix.mts",
+          "evidence": "GODOTJS_TEST_PROJECT_COMPLETED"
+        }
       ]
     },
     {
       "id": "debug-channel",
       "title": "调试通道（Chrome DevTools 协议）",
       "note": "调试器不再自己实现，直接开 Node 自带的调试器：端口跟着项目设置走，DevTools 协议握手与命令能收发，连上调试的是正在跑项目脚本的那份环境。这一项由矩阵单独起进程跑：调试客户端一连上会拖慢同进程里的脚本装载，跟后台线程装载脚本的用例挤一个进程会互相拖累。",
-      "runtimes": ["node"],
+      "runtimes": [
+        "node"
+      ],
       "checks": [
-        { "kind": "matrix", "file": "scripts/test/run-runtime-matrix.mts", "evidence": "res://tests/debug/Debug.tscn" }
+        {
+          "kind": "matrix",
+          "file": "scripts/test/run-runtime-matrix.mts",
+          "evidence": "res://tests/debug/Debug.tscn"
+        }
       ]
     },
     {
       "id": "web-module-subset",
       "title": "浏览器档的模块子集",
       "note": "浏览器里模块由浏览器取，引擎不再实现第二套执行器：require 一律报错并指路 import，Node 内置模块取不到，res:// 与工程根相对写法靠导出器写的导入映射，CommonJS 靠导出器套壳（默认导出是壳，module.exports 由壳的 exports() 交出），npm 包不写进浏览器包。",
-      "runtimes": ["web"],
+      "runtimes": [
+        "web"
+      ],
       "checks": [
-        { "kind": "scene", "scene": "res://tests/web-subset/WebSubset.tscn", "evidence": "CommonJS 里的 require 取到了同目录的另一份 CommonJS" }
+        {
+          "kind": "scene",
+          "scene": "res://tests/web-subset/WebSubset.tscn",
+          "evidence": "CommonJS 里的 require 取到了同目录的另一份 CommonJS"
+        }
       ]
     },
     {
       "id": "run-profile-consistency",
       "title": "分档清单本身不能自相矛盾",
       "note": "run-profile.json 是唯一登记处：哪些套件在哪个档跑、哪些路径只在 Node 档成立。运行前 tests/start.ts 会双向核对（不在浏览器跑的套件必须被 nodeOnlyPaths 盖住，在浏览器跑的必须不被盖住），漏登记当场报错。",
-      "runtimes": ["node", "web"],
+      "runtimes": [
+        "node",
+        "web"
+      ],
       "checks": [
-        { "kind": "source", "file": "tests/project/tests/start.ts", "reason": "由测试工程的入口在每次跑套件时核对，矩阵的每一档都从这里过；没有独立的用例文件，核对逻辑就写在 start.ts 里" }
+        {
+          "kind": "source",
+          "file": "tests/project/tests/start.ts",
+          "reason": "由测试工程的入口在每次跑套件时核对，矩阵的每一档都从这里过；没有独立的用例文件，核对逻辑就写在 start.ts 里"
+        }
       ]
     },
     {
       "id": "type-generation",
       "title": "类型生成（--generate-types）",
       "note": "引擎把 API 声明写成 typings/*.gen.d.ts。退出码不够：写不出文件引擎也不报错，工程只会拿一份空声明编到一半才炸，所以生成之后立刻查内容。",
-      "runtimes": ["node", "web"],
+      "runtimes": [
+        "node",
+        "web"
+      ],
       "checks": [
-        { "kind": "matrix", "file": "scripts/test/run-runtime-matrix.mts", "evidence": "checkGeneratedTypeScriptDeclarations" }
+        {
+          "kind": "matrix",
+          "file": "scripts/test/run-runtime-matrix.mts",
+          "evidence": "checkGeneratedTypeScriptDeclarations"
+        }
       ]
     },
     {
       "id": "desktop-pack-export",
       "title": "桌面导出打包（.pck）",
       "note": "脚本按源文件原路径进包（运行期直接读它），只被 Node 模块图引到的文件也得在包里，脚本不能被换成 .remap 编译产物。导出完读一遍包内清单核对。",
-      "runtimes": ["node"],
+      "runtimes": [
+        "node"
+      ],
       "checks": [
-        { "kind": "matrix", "file": "scripts/test/run-runtime-matrix.mts", "evidence": "桌面包里有" }
+        {
+          "kind": "matrix",
+          "file": "scripts/test/run-runtime-matrix.mts",
+          "evidence": "桌面包里有"
+        }
       ]
     },
     {
       "id": "web-pack-export",
       "title": "浏览器导出打包",
       "note": "浏览器读不到 .pck，导出时除了包还要在发布目录里写出工程自己的模块（.ts 已剥类型）、预载清单和导入映射；引擎自带模块也从二进制里剥一份出来落盘。跑完导出再把发布目录里的文件核对一遍。",
-      "runtimes": ["web"],
+      "runtimes": [
+        "web"
+      ],
       "checks": [
-        { "kind": "matrix", "file": "scripts/test/run-runtime-matrix.mts", "evidence": "checkWebExportOutput" }
+        {
+          "kind": "matrix",
+          "file": "scripts/test/run-runtime-matrix.mts",
+          "evidence": "checkWebExportOutput"
+        }
       ]
     },
     {
       "id": "cpp-unit-tests",
       "title": "C++ 侧单测（引擎内测试）",
       "note": "GodotJS 自己的 C++ 用例编进可执行文件，靠 `godot --test` 跑（构建时 scons 参数要带 tests=yes）。",
-      "runtimes": ["node"],
+      "runtimes": [
+        "node"
+      ],
       "checks": [
-        { "kind": "source", "file": "tests/jsb_tests.cpp", "reason": "跑法是宿主二进制加 --test（要 scons 带 tests=yes 编出来），测试矩阵目前没把这一步纳进来；每次改 C++ 时手工跑一遍" }
+        {
+          "kind": "source",
+          "file": "tests/jsb_tests.cpp",
+          "reason": "跑法是宿主二进制加 --test（要 scons 带 tests=yes 编出来），测试矩阵目前没把这一步纳进来；每次改 C++ 时手工跑一遍"
+        }
       ]
     },
     {
       "id": "script-reload",
       "title": "脚本热重载",
       "note": "改完脚本不重启就能生效：编辑器构建里 JSB_SUPPORT_RELOAD 打开，脚本资源重载时 GodotJSScript::reload 会把那份模块换掉，实例上的原型换到新类上。",
-      "runtimes": ["node"],
+      "runtimes": [
+        "node"
+      ],
       "checks": [
-        { "kind": "source", "file": "weaver/jsb_script.cpp", "reason": "重载由编辑器的文件变更通知触发，需要一个真编辑器和真文件改动，测试工程里没有能自己触发这条路的入口；目前只能在编辑器里手工确认" }
+        {
+          "kind": "source",
+          "file": "weaver/jsb_script.cpp",
+          "reason": "重载由编辑器的文件变更通知触发，需要一个真编辑器和真文件改动，测试工程里没有能自己触发这条路的入口；目前只能在编辑器里手工确认"
+        }
       ]
     },
     {
       "id": "editor-plugin",
       "title": "编辑器插件（项目设置页、代码生成入口）",
       "note": "GodotJS 在编辑器里注册项目设置面板与脚本相关入口。跑测试用的宿主就是 editor 构建（scons 传 target=editor），所有场景用例都在它里面跑，但插件界面本身的操作还没自动化。",
-      "runtimes": ["node"],
+      "runtimes": [
+        "node"
+      ],
       "checks": [
-        { "kind": "source", "file": "weaver-editor/jsb_editor_plugin.cpp", "reason": "要真点编辑器界面才能验，目前靠手工开编辑器确认；测试用的宿主已经是 editor 构建，能兜住插件装载失败导致引擎起不来的情况" }
+        {
+          "kind": "source",
+          "file": "weaver-editor/jsb_editor_plugin.cpp",
+          "reason": "要真点编辑器界面才能验，目前靠手工开编辑器确认；测试用的宿主已经是 editor 构建，能兜住插件装载失败导致引擎起不来的情况"
+        }
+      ]
+    },
+    {
+      "id": "typings-alignment",
+      "title": "类型声明与引擎注册的接口一致",
+      "note": "手写的 .d.ts 说明书要与引擎真正挂上去的接口逐层对齐：`jsb`、`jsb.internal`、`jsb.internal.names`、`jsb.editor` 每一层的成员名都要两边都有；`godot.annotations` 那套装饰器也要和实现交出的名字一致。说明书里出现已删接口（`require`、`set_async_module_loader` 这批）同样算坏。",
+      "runtimes": [
+        "node",
+        "web"
+      ],
+      "checks": [
+        {
+          "kind": "matrix",
+          "file": "scripts/test/check-typings-alignment.mts",
+          "evidence": "check-typings-alignment.mts",
+          "reason": "两边都是源码里读出来的名字表，不用跑引擎；矩阵每次开跑前先过一遍，谁把已删接口写回说明书、或者漏了新接口都会当场报"
+        }
       ]
     }
   ]
