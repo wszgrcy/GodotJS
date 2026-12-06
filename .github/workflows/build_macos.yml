@@ -189,7 +189,23 @@ jobs:
         run: |
           ${{ env.BIN }} --version
           ${{ env.BIN }} --help
-          ${{ env.BIN }} --headless --test --test-case="[jsb]*" --force-colors
+          # 退出码为 0 还不够：--test-case 一个用例都没匹配上的时候它也是 0，
+          # 这里把 doctest 汇总里的用例数取出来，没跑到用例同样判失败。
+          set +e
+          output=$(${{ env.BIN }} --headless --test --test-case="[jsb]*" --force-colors 2>&1)
+          code=$?
+          set -e
+          printf '%s\n' "$output"
+          if [ "$code" -ne 0 ]; then
+            echo "单元测试失败，退出码 $code"
+            exit 1
+          fi
+          cases=$(printf '%s\n' "$output" | sed -n -e 's/\x1b\[[0-9;]*m//g' -e 's/^\[doctest\] test cases:[[:space:]]*\([0-9]\{1,\}\).*/\1/p')
+          if [ -z "$cases" ] || [ "$cases" -eq 0 ]; then
+            echo "测试没有跑到用例：输出里没有 doctest 的用例汇总行，或者用例数是 0（[jsb]* 没匹配到东西）"
+            exit 1
+          fi
+          echo "C++ 单测跑了 $cases 个用例"
 
       # 上面那份 editor 里有测试代码，不能发出去。发版时测试跑完再按不带测试的
       # 参数重编一次，上传的是这一份。两次编译共用同一个 .scons_cache，

@@ -19,7 +19,7 @@ const runProfilePath = join(projectPath, "run-profile.json");
 /** 场景脚本的源码：清单项的 evidence 要在这些文件里找 */
 const SCRIPT_EXTENSIONS = [".ts", ".js", ".mjs", ".cjs", ".gd"];
 
-type CheckKind = "scene" | "matrix" | "source" | "ui";
+type CheckKind = "scene" | "matrix" | "source" | "ui" | "ci";
 
 interface CapabilityCheck {
 	kind: CheckKind;
@@ -155,6 +155,26 @@ function checkCapability(capability: Capability, index: number, suites: Map<stri
 			continue;
 		}
 
+		if (check.kind === "ci") {
+			// 由 GitHub Actions 的某个工作流步骤看着：核对那一步里的命令还在不在，命令被删或被改名就报错。
+			if (!check.file || !check.evidence) {
+				fail(`${label}：ci 这一类要写 file（哪个工作流文件）和 evidence（那一步里必须还在的命令）`);
+				continue;
+			}
+			const workflowPath = join(moduleRoot, check.file);
+			if (!existsSync(workflowPath)) {
+				fail(`${label}：指着 ${check.file}，这个工作流文件不在`);
+				continue;
+			}
+			if (!readFileSync(workflowPath, "utf-8").includes(check.evidence)) {
+				fail(`${label}：${check.file} 里找不到「${check.evidence}」，那一步 CI 命令被删了或改名了`);
+			}
+			if (!check.reason || check.reason.trim().length === 0) {
+				fail(`${label}：ci 这一类要写 reason：说清哪条工作流的哪个步骤、在什么条件下跑，本地怎么自己跑一遍`);
+			}
+			continue;
+		}
+
 		if (check.kind === "source") {
 			if (!check.file || !existsSync(join(moduleRoot, check.file))) {
 				fail(`${label}：source 指的 ${check.file ?? "（没填）"} 不在仓库里`);
@@ -166,7 +186,7 @@ function checkCapability(capability: Capability, index: number, suites: Map<stri
 			continue;
 		}
 
-		fail(`${label}：不认识检查类型 ${String(check.kind)}，只能是 scene / matrix / source`);
+		fail(`${label}：不认识检查类型 ${String(check.kind)}，只能是 scene / matrix / ui / ci / source`);
 	}
 }
 
@@ -254,11 +274,12 @@ function main(): void {
 	const sceneChecks = inventory.capabilities.flatMap((item) => item.checks ?? []).filter((check) => check.kind === "scene").length;
 	const matrixChecks = inventory.capabilities.flatMap((item) => item.checks ?? []).filter((check) => check.kind === "matrix").length;
 	const uiChecks = inventory.capabilities.flatMap((item) => item.checks ?? []).filter((check) => check.kind === "ui").length;
+	const ciChecks = inventory.capabilities.flatMap((item) => item.checks ?? []).filter((check) => check.kind === "ci").length;
 	const manualChecks = inventory.capabilities.flatMap((item) => item.checks ?? []).filter((check) => check.kind === "source").length;
 
 	console.log(
 		`能力清单核对通过：${String(inventory.capabilities.length)} 项能力，` +
-			`场景用例 ${String(sceneChecks)} 条、矩阵步骤 ${String(matrixChecks)} 条、图形界面脚本 ${String(uiChecks)} 条、暂无自动化 ${String(manualChecks)} 条`,
+			`场景用例 ${String(sceneChecks)} 条、矩阵步骤 ${String(matrixChecks)} 条、图形界面脚本 ${String(uiChecks)} 条、CI 步骤 ${String(ciChecks)} 条、暂无自动化 ${String(manualChecks)} 条`,
 	);
 }
 

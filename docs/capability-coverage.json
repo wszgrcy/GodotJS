@@ -2,10 +2,11 @@
   "_说明": [
     "GodotJS 能力清单：这份 JS 运行时对外承诺的能力，每一项都写清楚由哪个自动化检查看着。",
     "改了这个文件以后，跑 `node scripts/test/check-capability-coverage.mts` 校验；测试矩阵每次开跑前也会自动校验一遍。",
-    "检查有四种：",
+    "检查有五种：",
     "  scene   —— 测试工程里的一个场景，evidence 是那个场景脚本源码里必须还在的断言文字（断言没了就报错）",
     "  matrix  —— 由 scripts/test/run-runtime-matrix.mts 的某一步看着，evidence 是脚本里必须还在的代码片段",
     "  ui      —— 独立跑的自动化脚本，要真图形环境（开真窗口、真点鼠标），evidence 是脚本里必须还在的代码片段，reason 写清单在什么环境跑、跑什么命令",
+    "  ci      —— 由 GitHub Actions 工作流里的某一步看着（file 指工作流文件），evidence 是那一步里必须还在的命令，reason 写清哪条工作流、哪个步骤、在什么条件下跑，以及本地怎么自己跑一遍",
     "  source  —— 暂时没有自动化检查，reason 写清楚为什么没测、现在靠什么兜",
     "runtimes 只允许 node / web：node 是桌面档（引擎里跑 Node），web 是浏览器档（模块交给浏览器）。"
   ],
@@ -487,15 +488,28 @@
     {
       "id": "cpp-unit-tests",
       "title": "C++ 侧单测（引擎内测试）",
-      "note": "GodotJS 自己的 C++ 用例编进可执行文件，靠 `godot --test` 跑（构建时 scons 参数要带 tests=yes）。",
+      "note": "GodotJS 自己的 C++ 用例（tests/jsb_tests.cpp 那一套 doctest）编进可执行文件，靠 `godot --test` 跑；只有 scons 带 tests=yes 编出来的构建里有这些用例，所以跑它的那份二进制和编它的那条命令必须绑在一起看：CI 用带 tests=yes 的构建跑，跑完才换成不带测试的构建发出去。",
       "runtimes": [
         "node"
       ],
       "checks": [
         {
-          "kind": "source",
-          "file": "tests/jsb_tests.cpp",
-          "reason": "跑法是宿主二进制加 --test（要 scons 带 tests=yes 编出来），测试矩阵目前没把这一步纳进来；每次改 C++ 时手工跑一遍"
+          "kind": "ci",
+          "file": ".github/workflows/build_linux.yml",
+          "evidence": "--test-case=\"[jsb]*\"",
+          "reason": "Linux 引擎构建 job（build_linux.yml 的 build-linux）的 Unit tests 步骤：用刚编出来的那份 editor 二进制跑 `--headless --test --test-case=\"[jsb]*\"`。doctest 有用例失败时进程以非零码退出，这一步就红，整个构建 job 跟着失败；macOS 与 Windows 的构建 job 里各有一份同样的命令。本地复现同一条命令（要在 GodotJS 目录下跑，测试会自己切到 tests/project）：tests/bin/godot-host-node --headless --audio-driver Dummy --test --test-case=\"[jsb]*\"，当前是 27 用例 / 33256 断言 / 0 失败"
+        },
+        {
+          "kind": "ci",
+          "file": ".github/workflows/build_linux.yml",
+          "evidence": "C++ 单测跑了",
+          "reason": "防「算了但什么都没测」：--test-case 一个用例都没匹配上的时候，doctest 依旧以 0 退出。那一步会把输出里的 doctest 用例数取出来，取不到或者为 0 就报错退出，不会拿着零个用例报成功"
+        },
+        {
+          "kind": "ci",
+          "file": ".github/workflows/build_linux.yml",
+          "evidence": "'tests=yes'",
+          "reason": "上一条跑的那份二进制必须是带测试代码编出来的：同一个 job 的 Compilation 步骤给 editor 目标固定加了 tests=yes，C++ 单测才有东西可跑；这两处只要有一处被改动（命令删了或构建参数不带测试了），核对就会报错"
         }
       ]
     },
