@@ -15,11 +15,13 @@
  * 用法：node scripts/test/check-editor-ui.mts [--editor <编辑器二进制>] [--timeout <秒>] [--keep]
  * 需要 X 显示（默认用环境变量 DISPLAY，没有就按 :1 试）。
  */
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { spawn, execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
+
+import { pickFreeDebuggerPort } from "./debugger-port.mts";
 
 const moduleRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const fixtureDir = join(moduleRoot, "tests", "editor-probe");
@@ -72,15 +74,28 @@ const logPath = join(workRoot, "probe.log");
 cpSync(fixtureDir, projectDir, { recursive: true });
 writeFileSync(logPath, "");
 
+// 调试端口：起编辑器前先在临时工程的 project.godot 里把编辑器那份调试口
+// （`GodotJS/debugger/editor_port`）定到现挑的一个空闲端口上，再从引擎日志核一遍实际开的就是这个端口。
+// 写的是拷到临时目录的那份工程，仓库里的 tests/editor-probe 不动。
+// 为什么写 project.godot 而不是 override.cfg：引擎在编辑器档里故意不读 override.cfg，递不进去。
+// 不固定端口的话，同时开着两份编辑器就必然有一份抢不到调试口。
+const debuggerPort = await pickFreeDebuggerPort("编辑器界面自动化");
+writeProjectDebuggerPort(join(projectDir, "project.godot"), debuggerPort);
+
 console.log(`编辑器二进制：${editorBin}`);
 console.log(`DISPLAY=${display}`);
 console.log(`临时工程：${projectDir}`);
+console.log(`调试端口：${String(debuggerPort)}（写进了临时工程的 project.godot）`);
 console.log(`完整日志：${logPath}`);
 
 const steps: string[] = [];
 const problems: string[] = [];
 let probeDone = false;
 let logCarry = "";
+
+/** 引擎报出来的调试口地址（实际端口是不是现挑的那一个，最后一条核对就盯它） */
+let devtoolsListen = "";
+const DEVTOOLS_LISTEN_MARK = "node: DevTools listens on ";
 
 function note(message: string): void {
 	console.log(message);
@@ -116,6 +131,16 @@ function runToolText(file: string, toolArgs: string[]): Promise<string> {
 }
 
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
+
+/**
+ * 把编辑器调试口的端口写进工程的 project.godot（只改临时副本）。
+ *
+ * 这项不是登记过的项目设置，这里只多一个 [GodotJS/debugger] 段，引擎那边问的就是“工程里写没写”，
+ * 写了就以它为准。
+ */
+function writeProjectDebuggerPort(projectConfigPath: string, port: number): void {
+	appendFileSync(projectConfigPath, `\n[GodotJS/debugger]\n\neditor_port=${String(port)}\n`, "utf-8");
+}
 
 /** 一次只处理一个点击，避免鼠标动作互相打断 */
 let actions: Promise<void> = Promise.resolve();
@@ -226,6 +251,11 @@ async function sendKeys(action: KeysAction): Promise<void> {
 
 function handleLine(line: string): void {
 	writeFileSync(logPath, line + "\n", { flag: "a" });
+	const listen = line.indexOf(DEVTOOLS_LISTEN_MARK);
+	if (listen >= 0) {
+		devtoolsListen = line.slice(listen + DEVTOOLS_LISTEN_MARK.length).trim();
+		note(`  ${line.trim()}`);
+	}
 	if (line.startsWith("PROBE_OK ") || line.startsWith("PROBE_BAD ") || line.startsWith("PROBE_DONE")) {
 		note(line);
 	} else if (line.startsWith("PROBE_ENV ")) {
@@ -363,8 +393,21 @@ if (crashDumps.length > 0) {
 }
 
 const expected: Array<[string, () => boolean, string]> = [
-	["REPL 求值结果出现在引擎日志里", () => readFileSync(logPath, "utf8").includes("JSB_PROBE_EVAL=42"), "缺少 JSB_PROBE_EVAL=42，说明敲进 REPL 的表达式没被 V8 执行"],
-	["安装入口把工程文件装进了目录", () => existsSync(join(projectDir, "tsconfig.json")), "tsconfig.json 没装上"],
+	[
+		"REPL 求值结果出现在引擎日志里",
+		() => readFileSync(logPath, "utf8").includes("JSB_PROBE_EVAL=42"),
+		"缺少 JSB_PROBE_EVAL=42，说明敲进 REPL 的表达式没被 V8 执行",
+	],
+	[
+		"安装入口把工程文件装进了目录",
+		() => existsSync(join(projectDir, "tsconfig.json")),
+		"tsconfig.json 没装上",
+	],
+	[
+		"编辑器调试口开的就是 project.godot 里递进去的那个端口",
+		() => devtoolsListen.includes(`127.0.0.1:${String(debuggerPort)}/`),
+		`引擎报的调试口是「${devtoolsListen || "（日志里没有 DevTools listens 这句）"}」，不是递给它的 ${String(debuggerPort)}`,
+	],
 ];
 for (const [label, check, why] of expected) {
 	if (!check()) {

@@ -33,6 +33,13 @@ namespace jsb::internal
             "填具体端口号（1-65535）= 就用这个端口：端口被别的进程占着时调试口不会打开，日志会写「the debugger did not start」并说出是哪个端口。"
             "-1 = 不开调试口。";
 
+    // 编辑器那份额外补一句：那边多一条“工程里写的值优先”的规矩，排在下面 get_debugger_port() 里。
+    // 为什么指的是 project.godot 而不是 override.cfg：引擎跑编辑器时故意不读 override.cfg
+    // （main.cpp 调 ProjectSettings::setup 时把 p_ignore_override 传成了 true），那份通道只对游戏有用。
+    static constexpr char kEdDebuggerPortHelpExtra[] =
+            "这里存的是本机编辑器一直用的端口：工程的 project.godot 里同名的这一项（[GodotJS/debugger] 段的 "
+            "editor_port）优先于这里，只在工程没写的时候才轮到这条（编辑器不看 override.cfg，那条通道只对游戏有用）。";
+
     static constexpr char kRtBridgeLoggingEnabled[] = JSB_MODULE_NAME_STRING "/runtime/bridge_logging_enabled";
     static constexpr char kRtDebuggerPort[] =     JSB_MODULE_NAME_STRING "/runtime/debugger/debugger_port";
     static constexpr char kRtDebuggerSourceMapBaseUrl[] =     JSB_MODULE_NAME_STRING "/runtime/debugger/source_map_base_url";
@@ -75,7 +82,8 @@ namespace jsb::internal
                 _EDITOR_DEF(kEdDebuggerPort, 0, true);
                 // 说明文字得单独挂一份：_EDITOR_DEF 只能给名字和默认值，设置界面里的解释靠 hint_string。
                 EditorSettings::get_singleton()->add_property_hint(
-                        PropertyInfo(Variant::INT, kEdDebuggerPort, PROPERTY_HINT_NONE, kDebuggerPortHelp));
+                        PropertyInfo(Variant::INT, kEdDebuggerPort, PROPERTY_HINT_NONE,
+                                String(kDebuggerPortHelp) + String(kEdDebuggerPortHelpExtra)));
                 _EDITOR_DEF(kEdIgnoredClasses, PackedStringArray(), false);
                 _EDITOR_DEF(kEdAutogenPath, "gen/godot", false);
                 _EDITOR_DEF(kEdGenSceneDTS, true, false);
@@ -226,11 +234,47 @@ namespace jsb::internal
         return GLOBAL_GET(kRtBridgeLoggingEnabled);
     }
 
+#ifdef TOOLS_ENABLED
+    // 工程的 project.godot 里有没有写下这条端口设置。读不到就当没写：
+    // 这条不是登记过的项目设置（登记了就有引擎默认值垫底，“工程里写没写”这份信息会被抹掉）。
+    // 引擎跑编辑器时不读 override.cfg，所以这里问到的就是工程自己写下的那份。
+    static bool read_editor_port_written_in_project(int32_t& r_port)
+    {
+        ProjectSettings* project_settings = ProjectSettings::get_singleton();
+        if (project_settings == nullptr || !project_settings->has_setting(kEdDebuggerPort))
+        {
+            return false;
+        }
+
+        const Variant written = project_settings->get_setting_with_override(kEdDebuggerPort);
+        if (written.get_type() != Variant::INT)
+        {
+            JSB_LOG(Warning, "%s written in the project must be a number, ignoring it", String(kEdDebuggerPort).utf8().get_data());
+            return false;
+        }
+
+        r_port = (int32_t) (int) written;
+        return true;
+    }
+#endif
+
     int32_t Settings::get_debugger_port()
     {
 #ifdef TOOLS_ENABLED
         if (Engine::get_singleton()->is_editor_hint())
         {
+            // 编辑器这份调试口的取值顺序：工程里写下的同名项 > 编辑器设置 > 默认值（0 = 引擎自己挑）。
+            // 为什么这样排：编辑器设置是本机的全局配置，而测试（以及想把某个工程固定连到某个端口的团队）
+            // 能写的只有工程自己的设置文件，递不进别人的编辑器设置；把工程里那份排在前面，测试不改用户配置
+            // 就能指定端口，而在工程没写的时候用户自己改的编辑器设置照样生效。工程那边写的是 project.godot：
+            // 引擎在编辑器档里故意不读 override.cfg（main.cpp 给 ProjectSettings::setup 传了 p_ignore_override）。
+            // 两边走的仍然是同一个端口设置名与同一套取值规则（见 kDebuggerPortHelp），没长出第二套端口设置。
+            int32_t project_port = 0;
+            if (read_editor_port_written_in_project(project_port))
+            {
+                return project_port;
+            }
+
             init_editor_settings();
             return EDITOR_GET(kEdDebuggerPort);
         }

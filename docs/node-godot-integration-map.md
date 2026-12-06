@@ -281,7 +281,7 @@ GodotJS 自己不再养一套模块解析器。引擎只做两件事：把 `res:
 | `jsb/editor/packaging/include_files` | `:38` / `:116` | 导出时 | 漏配 → 导出包缺脚本 |
 | `jsb/editor/packaging/include_directories` | `:39` / `:125` | 导出时 | 同上 |
 | `jsb/editor/packaging/referenced_node_modules` | `:40` / `:128` | 导出时（`weaver-editor/jsb_export_plugin.cpp:162`） | 关掉 → `node_modules` 不装包，运行时模块找不到 |
-| 编辑器设置 `jsb/debugger/editor_port`、`jsb/codegen/ignored_classes`、`autogen_path`、`generate_scene_dts`、`autogen_scene_dts_on_save`、`generate_resource_dts`、`autogen_resource_dts_on_save`、`use_project_settings` | 键名 `internal/jsb_settings.cpp:15`-`:22`，注册在 `init_editor_settings()`（`:44`）的 `:66`-`:73` | 代码生成 / 启动调试 | 影响 `generate-types`、产物目录，以及编辑器里用哪个调试端口（默认 9230） |
+| 编辑器设置 `jsb/debugger/editor_port`、`jsb/codegen/ignored_classes`、`autogen_path`、`generate_scene_dts`、`autogen_scene_dts_on_save`、`generate_resource_dts`、`autogen_resource_dts_on_save`、`use_project_settings` | 键名 `internal/jsb_settings.cpp:15`-`:22`，注册在 `init_editor_settings()`（`:44`） | 代码生成 / 启动调试 | 影响 `generate-types`、产物目录，以及编辑器里用哪个调试端口（默认 0 = 引擎自己挑；工程的 project.godot 写了同名项就以工程为准） |
 
 除了标了 `RESTART(true)` 的两条（`debugger_port`、`camel_case_bindings_enabled`）有重启提示，
 其余设置都是启动时读一次，没有变更回调。`Settings::get_debugger_port()`（`internal/jsb_settings.cpp:214`、`:220`）

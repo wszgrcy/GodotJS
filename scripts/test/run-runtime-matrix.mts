@@ -1,10 +1,11 @@
 import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, Server as HttpServer } from "node:http";
-import { connect as openTcpConnection, createServer as createTcpServer } from "node:net";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
+
+import { pickFreeDebuggerPort, waitForListener, writeOverrideSettings } from "./debugger-port.mts";
 
 const __filename: string = fileURLToPath(import.meta.url);
 const __dirname: string = dirname(__filename);
@@ -225,82 +226,16 @@ function runCommand(label: string, command: string, args: string[], options: Run
 }
 
 /**
- * 调试端口：每起一个引擎进程，现挑一个空闲端口给它。
+ * 调试端口：每起一个引擎进程，现挑一个空闲端口给它。挑端口、写 override.cfg 这些手法
+ * 在 scripts/test/debugger-port.mts，跟编辑器界面自动化用的是同一份。
  *
- * 端口原本是项目设置 `GodotJS/runtime/debugger/debugger_port`（默认 9229）说了算，
- * 测试这边原先跟着默认值跑。那个写死的端口是谁先起来谁占走：上一步的引擎进程还没退干净、
- * 或者同机器上别的引擎进程已经开着调试口，这个进程就抢不到。抢不到时引擎只打印一行
- * 「Starting inspector on 127.0.0.1:9229 failed: address already in use」就照常往下跑，
- * 调试口其实不在；测试接着连上的是别人那份调试口，读回来的东西对不上（表现是
- * 「Cannot find default execution context」），成不成全看这台机器当时的端口情况。
+ * 端口由项目设置 `GodotJS/runtime/debugger/debugger_port` 说了算（默认 0 = 引擎自己挑一个空闲端口）。
+ * 测试这边仍然自己挑一个具体号码递进去，为的是把“端口号本身”也纳入核对：递进去的号码与引擎
+ * 日志报出来的号码必须对得上。上一个进程还没退干净、同机器上别的引擎已经开着调试口这类事，
+ * 在写死端口（以前是 9229）的时候会让这份引擎测到别人那份调试口，读回来的东西对不上（表现是
+ * 「Cannot find default execution context」）。
  */
 const projectOverrideConfigPath: string = join(projectPath, "override.cfg");
-
-/** 一轮最多问几次端口，问满就判负（不去猜一个端口硬跑） */
-const FREE_PORT_ATTEMPTS = 6;
-
-/** 问操作系统要一个当下空闲的端口号：占住它再放开，只取号码 */
-function probeFreePortOnce(): Promise<number | null> {
-    return new Promise((resolve) => {
-        const server = createTcpServer();
-
-        server.once("error", () => resolve(null));
-        server.listen(0, "127.0.0.1", () => {
-            const address = server.address();
-            const port = address !== null && typeof address !== "string" ? address.port : 0;
-            server.close(() => resolve(port > 0 ? port : null));
-        });
-    });
-}
-
-/** 放手之后再确认一次这个端口确实没人监听（能连上就是有人占着） */
-function portIsIdle(port: number): Promise<boolean> {
-    return new Promise((resolve) => {
-        const socket = openTcpConnection({ host: "127.0.0.1", port });
-        let settled = false;
-
-        const finish = (idle: boolean) => {
-            if (settled) {
-                return;
-            }
-            settled = true;
-            socket.destroy();
-            resolve(idle);
-        };
-
-        socket.setTimeout(300, () => finish(false));
-        socket.once("connect", () => finish(false));
-        socket.once("error", () => finish(true));
-    });
-}
-
-/** 挑一个空闲端口：要号 -> 放手 -> 复查还空着，最多问 FREE_PORT_ATTEMPTS 次，每次都打出来 */
-async function pickFreeDebuggerPort(label: string): Promise<number> {
-    const tried: number[] = [];
-
-    for (let attempt = 1; attempt <= FREE_PORT_ATTEMPTS; attempt++) {
-        const port = await probeFreePortOnce();
-
-        if (port === null) {
-            console.log(`[调试端口] ${label}：第 ${String(attempt)} 次没问到空闲端口`);
-            continue;
-        }
-
-        tried.push(port);
-
-        if (await portIsIdle(port)) {
-            console.log(`[调试端口] ${label}：用 ${String(port)}（问了 ${String(tried.length)} 次：${tried.join(", ")}）`);
-            return port;
-        }
-
-        console.log(`[调试端口] ${label}：第 ${String(attempt)} 次问到的 ${String(port)} 转手又被人占了，换一个`);
-    }
-
-    throw new Error(
-        `${label}：问满 ${String(FREE_PORT_ATTEMPTS)} 次都没拿到空闲端口（试过 ${tried.join(", ") || "一个都没有"}），` +
-        "不再猜端口硬跑，先查这台机器上是谁把端口占满了",
-    );
-}
 
 /**
  * 把端口递给引擎：引擎只从项目设置读这个值，所以临时写一份测试工程的 override.cfg。
@@ -309,21 +244,10 @@ async function pickFreeDebuggerPort(label: string): Promise<number> {
  * 于是不必去改仓库里跟踪的 project.godot。
  */
 function writeDebuggerPortOverride(port: number): () => void {
-    const previous = existsSync(projectOverrideConfigPath) ? readFileSync(projectOverrideConfigPath, "utf-8") : null;
-
-    writeFileSync(
+    return writeOverrideSettings(
         projectOverrideConfigPath,
         `[GodotJS]\n\nruntime/debugger/debugger_port=${String(port)}\n`,
-        "utf-8",
     );
-
-    return () => {
-        if (previous === null) {
-            rmSync(projectOverrideConfigPath, { force: true });
-        } else {
-            writeFileSync(projectOverrideConfigPath, previous, "utf-8");
-        }
-    };
 }
 
 /**
@@ -351,20 +275,6 @@ async function withFreeDebuggerPort<T>(label: string, use: (port: number) => T |
     } finally {
         restore();
     }
-}
-
-/** 等一个端口上真有人监听，最多问这么多回（每回隔 500ms，不去干等） */
-const LISTENER_READY_TRIES = 20;
-
-async function waitForListener(port: number, label: string): Promise<void> {
-    for (let attempt = 1; attempt <= LISTENER_READY_TRIES; attempt++) {
-        if (!(await portIsIdle(port))) {
-            return;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 500));
-    }
-
-    throw new Error(`${label}：问了 ${String(LISTENER_READY_TRIES)} 回，端口 ${String(port)} 上还是没人监听`);
 }
 
 /**
