@@ -13,10 +13,19 @@ import { reportTestCompleted, reportTestFailure } from "../test-status";
  * 这份用例由测试矩阵单独起一个进程跑（见 scripts/test/run-runtime-matrix.mts 的调试通道那一步），
  * 不在 tests/start.ts 的套件清单里：连上调试客户端会让别处正在进行的脚本装载变慢，
  * 而 shadow / top-level 那些套件正好在后台线程上装载脚本，两件事挤在一个进程里同时跑会互相拖累。
+ *
+ * 跑之前矩阵会为这个进程现挑一个空闲端口（写进测试工程的 override.cfg），这里只认项目设置里的值；
+ * 端口拿不到、或者连上的不是本进程，下面每一项都是当场判负，不靠“上一个进程碰巧退干净”。
  */
 
-/** 写进全局的暗号：调试器读回来是它，才说明连的是跑项目脚本的那份环境 */
-const DEBUG_MARKER = "godotjs-debug-channel-ok";
+/**
+ * 写进全局的暗号：调试器读回来是它，才说明连的是跑项目脚本的那份环境。
+ *
+ * 暗号每起一个进程都换一个（带进程号与一份随机数）：另一份也在跑这份用例的引擎进程，
+ * 手里的暗号跟这里不一样，连错了立刻对不上。写死一个字做不到这一点——
+ * 同时跑的两个引擎进程会互相顶包，端口被占时也能“连对了”。
+ */
+const DEBUG_MARKER = `godotjs-debug-channel-ok-${String(process.pid)}-${Math.random().toString(36).slice(2, 10)}`;
 
 /** 单次网络往来的等待上限：调试口没起来时不要白等 */
 const REQUEST_TIMEOUT_MS = 5000;
@@ -39,11 +48,19 @@ function debuggerPort(): number {
 	return Number(gd.ProjectSettings.get_setting("GodotJS/runtime/debugger/debugger_port"));
 }
 
-async function fetchJson(url: string): Promise<unknown> {
-	const response = await fetch(url);
+async function fetchJson(url: string, whatFailedMeans?: string): Promise<unknown> {
+	let response: Response;
+
+	try {
+		response = await fetch(url);
+	} catch (error) {
+		throw new Error(`${url} 取不到：${String(error)}${whatFailedMeans ? `（${whatFailedMeans}）` : ""}`);
+	}
+
 	if (response.status !== 200) {
 		throw new Error(`${url} 返回 ${String(response.status)}`);
 	}
+
 	return await response.json();
 }
 
@@ -115,13 +132,17 @@ export default class TestDebug extends gd.Node {
 				throw new Error(`项目设置里的调试端口不可用：${String(port)}`);
 			}
 
-			const version = (await fetchJson(`http://127.0.0.1:${String(port)}/json/version`)) as { Browser?: string };
+			// 端口是测试矩阵为这个进程现挑的（见 scripts/test/run-runtime-matrix.mts 的调试端口那一段）。
+			// 本进程没能把它拿下来的时候，这里要么根本连不上，要么连上的是别人的调试口——
+			// 下面两次核对（地址必须是本进程这个端口、暗号必须读得回来）就是用来当场把它兑掉的。
+			const portHint = `调试口没在 ${String(port)} 上监听：多半是这个端口已被别的进程占住，或者引擎没拿到测试写下的端口`;
+			const version = (await fetchJson(`http://127.0.0.1:${String(port)}/json/version`, portHint)) as { Browser?: string };
 			if (typeof version.Browser !== "string" || version.Browser.length === 0) {
 				throw new Error("调试口的 /json/version 没报出 Browser");
 			}
 			console.log(`debug ok: 调试口按项目设置监听在 ${String(port)}，${version.Browser}`);
 
-			const targets = (await fetchJson(`http://127.0.0.1:${String(port)}/json/list`)) as DebugTarget[];
+			const targets = (await fetchJson(`http://127.0.0.1:${String(port)}/json/list`, portHint)) as DebugTarget[];
 			if (!Array.isArray(targets) || targets.length === 0) {
 				throw new Error("调试口的 /json/list 里没有可连的目标");
 			}
@@ -129,7 +150,11 @@ export default class TestDebug extends gd.Node {
 			if (!wsUrl.startsWith("ws://")) {
 				throw new Error(`目标没给出可连的地址：${wsUrl}`);
 			}
-			console.log(`debug ok: /json/list 给出 ${String(targets.length)} 个可连目标`);
+			// 可连目标报回来的地址必须就是本进程这个端口，不然这份目标就是别人家的调试口。
+			if (new URL(wsUrl).port !== String(port)) {
+				throw new Error(`调试目标报回的端口不是 ${String(port)}，连上的不是本进程的调试口：${wsUrl}`);
+			}
+			console.log(`debug ok: /json/list 给出 ${String(targets.length)} 个可连目标，地址就在 ${String(port)}`);
 
 			const replies = await runDebugCommands(wsUrl, [
 				{ method: "Runtime.enable" },

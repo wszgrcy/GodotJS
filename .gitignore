@@ -44,6 +44,8 @@ node_modules/
 /tests/bin/
 /tests/project/gen/
 /tests/project/typings/
+# 测试矩阵跑引擎进程期间临时写入的项目设置覆盖（写入后立即会收回）
+/tests/project/override.cfg
 
 
 *.log

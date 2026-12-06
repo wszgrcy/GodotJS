@@ -396,7 +396,7 @@
     {
       "id": "debug-channel",
       "title": "调试通道（Chrome DevTools 协议）",
-      "note": "调试器不再自己实现，直接开 Node 自带的调试器：端口跟着项目设置走，DevTools 协议握手与命令能收发，连上调试的是正在跑项目脚本的那份环境。这一项由矩阵单独起进程跑：调试客户端一连上会拖慢同进程里的脚本装载，跟后台线程装载脚本的用例挤一个进程会互相拖累。",
+      "note": "调试器不再自己实现，直接开 Node 自带的调试器：端口每起一个引擎进程现挑一个空闲的（写进测试工程的 override.cfg，引擎启动时合并进项目设置），DevTools 协议握手与命令能收发，连上调试的是正在跑项目脚本的那份环境（每进程一个随机暗号 + 目标报回的端口必须是本进程这个）。这一项由矩阵单独起进程跑：调试客户端一连上会拖慢同进程里的脚本装载，跟后台线程装载脚本的用例挤一个进程会互相拖累。端口不能写死：写死时谁先起谁占走，抢不到端口的那份引擎只是打一行告警就继续跑，测的其实是别人那份调试口。",
       "runtimes": [
         "node"
       ],
@@ -405,6 +405,11 @@
           "kind": "matrix",
           "file": "scripts/test/run-runtime-matrix.mts",
           "evidence": "res://tests/debug/Debug.tscn"
+        },
+        {
+          "kind": "matrix",
+          "file": "scripts/test/run-runtime-matrix.mts",
+          "evidence": "pickFreeDebuggerPort"
         }
       ]
     },

@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, Server as HttpServer } from "node:http";
+import { connect as openTcpConnection, createServer as createTcpServer } from "node:net";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -223,6 +224,129 @@ function runCommand(label: string, command: string, args: string[], options: Run
     return combinedOutput;
 }
 
+/**
+ * 调试端口：每起一个引擎进程，现挑一个空闲端口给它。
+ *
+ * 端口原本是项目设置 `GodotJS/runtime/debugger/debugger_port`（默认 9229）说了算，
+ * 测试这边原先跟着默认值跑。那个写死的端口是谁先起来谁占走：上一步的引擎进程还没退干净、
+ * 或者同机器上别的引擎进程已经开着调试口，这个进程就抢不到。抢不到时引擎只打印一行
+ * 「Starting inspector on 127.0.0.1:9229 failed: address already in use」就照常往下跑，
+ * 调试口其实不在；测试接着连上的是别人那份调试口，读回来的东西对不上（表现是
+ * 「Cannot find default execution context」），成不成全看这台机器当时的端口情况。
+ */
+const projectOverrideConfigPath: string = join(projectPath, "override.cfg");
+
+/** 一轮最多问几次端口，问满就判负（不去猜一个端口硬跑） */
+const FREE_PORT_ATTEMPTS = 6;
+
+/** 问操作系统要一个当下空闲的端口号：占住它再放开，只取号码 */
+function probeFreePortOnce(): Promise<number | null> {
+    return new Promise((resolve) => {
+        const server = createTcpServer();
+
+        server.once("error", () => resolve(null));
+        server.listen(0, "127.0.0.1", () => {
+            const address = server.address();
+            const port = address !== null && typeof address !== "string" ? address.port : 0;
+            server.close(() => resolve(port > 0 ? port : null));
+        });
+    });
+}
+
+/** 放手之后再确认一次这个端口确实没人监听（能连上就是有人占着） */
+function portIsIdle(port: number): Promise<boolean> {
+    return new Promise((resolve) => {
+        const socket = openTcpConnection({ host: "127.0.0.1", port });
+        let settled = false;
+
+        const finish = (idle: boolean) => {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            socket.destroy();
+            resolve(idle);
+        };
+
+        socket.setTimeout(300, () => finish(false));
+        socket.once("connect", () => finish(false));
+        socket.once("error", () => finish(true));
+    });
+}
+
+/** 挑一个空闲端口：要号 -> 放手 -> 复查还空着，最多问 FREE_PORT_ATTEMPTS 次，每次都打出来 */
+async function pickFreeDebuggerPort(label: string): Promise<number> {
+    const tried: number[] = [];
+
+    for (let attempt = 1; attempt <= FREE_PORT_ATTEMPTS; attempt++) {
+        const port = await probeFreePortOnce();
+
+        if (port === null) {
+            console.log(`[调试端口] ${label}：第 ${String(attempt)} 次没问到空闲端口`);
+            continue;
+        }
+
+        tried.push(port);
+
+        if (await portIsIdle(port)) {
+            console.log(`[调试端口] ${label}：用 ${String(port)}（问了 ${String(tried.length)} 次：${tried.join(", ")}）`);
+            return port;
+        }
+
+        console.log(`[调试端口] ${label}：第 ${String(attempt)} 次问到的 ${String(port)} 转手又被人占了，换一个`);
+    }
+
+    throw new Error(
+        `${label}：问满 ${String(FREE_PORT_ATTEMPTS)} 次都没拿到空闲端口（试过 ${tried.join(", ") || "一个都没有"}），` +
+        "不再猜端口硬跑，先查这台机器上是谁把端口占满了",
+    );
+}
+
+/**
+ * 把端口递给引擎：引擎只从项目设置读这个值，所以临时写一份测试工程的 override.cfg。
+ *
+ * `override.cfg` 是引擎自带的机制，启动时排在 project.godot 之后合并，同名设置以它为准，
+ * 于是不必去改仓库里跟踪的 project.godot。
+ */
+function writeDebuggerPortOverride(port: number): () => void {
+    const previous = existsSync(projectOverrideConfigPath) ? readFileSync(projectOverrideConfigPath, "utf-8") : null;
+
+    writeFileSync(
+        projectOverrideConfigPath,
+        `[GodotJS]\n\nruntime/debugger/debugger_port=${String(port)}\n`,
+        "utf-8",
+    );
+
+    return () => {
+        if (previous === null) {
+            rmSync(projectOverrideConfigPath, { force: true });
+        } else {
+            writeFileSync(projectOverrideConfigPath, previous, "utf-8");
+        }
+    };
+}
+
+/**
+ * 起一个会拉起引擎的进程，先给它挑一个空闲调试端口。
+ *
+ * 直接跑引擎、还是像 `pnpm build` 那样由脚本间接把引擎拉起来，都从这儿走。
+ */
+async function runWithFreeDebuggerPort(
+    label: string,
+    command: string,
+    args: string[],
+    options: RunCommandOptions = {},
+): Promise<string> {
+    const port = await pickFreeDebuggerPort(label);
+    const restore = writeDebuggerPortOverride(port);
+
+    try {
+        return runCommand(label, command, args, options);
+    } finally {
+        restore();
+    }
+}
+
 function listBinFiles() {
     const binDir = godotBinDir();
 
@@ -405,14 +529,14 @@ function assertProjectRunPassed(label: string, output: string) {
     }
 }
 
-function runHostProject(label: string, binaryPath: string) {
-    runCommand(`${label} generate-types`, binaryPath, ["--headless", "--editor", "--generate-types", "--path", projectPath], {
+async function runHostProject(label: string, binaryPath: string) {
+    await runWithFreeDebuggerPort(`${label} generate-types`, binaryPath, ["--headless", "--editor", "--generate-types", "--path", projectPath], {
         cwd: projectPath,
     });
 
     checkGeneratedTypeScriptDeclarations(`${label} generate-types`);
 
-    const output = runCommand(
+    const output = await runWithFreeDebuggerPort(
         `${label} run`,
         binaryPath,
         ["--audio-driver", "Dummy", "--headless", "--path", projectPath],
@@ -431,7 +555,7 @@ function runHostProject(label: string, binaryPath: string) {
 
     // 定时器时钟：把定时器场景当主场景单独起一个进程。首帧猛推只在进程的第一帧看得见，
     // 挂在 start.ts 的场景清单里测不到（带 bug 的引擎跑完整套清单是过的）。
-    const timerOutput = runCommand(
+    const timerOutput = await runWithFreeDebuggerPort(
         `${label} timer clock`,
         binaryPath,
         ["--audio-driver", "Dummy", "--headless", "--path", projectPath, "res://tests/timer/TimerClock.tscn"],
@@ -442,7 +566,7 @@ function runHostProject(label: string, binaryPath: string) {
 
     // 调试通道：调试客户端一连上就会拖慢同进程里的脚本装载，而后台线程装载脚本的用例（top-level、
     // reject）也在同一轮里跑，两件事挤一个进程会互相拖累，所以单独起一个进程测。
-    const debugOutput = runCommand(
+    const debugOutput = await runWithFreeDebuggerPort(
         `${label} debug channel`,
         binaryPath,
         ["--audio-driver", "Dummy", "--headless", "--path", projectPath, "res://tests/debug/Debug.tscn"],
@@ -453,7 +577,7 @@ function runHostProject(label: string, binaryPath: string) {
 
     // 退出钩子：要验的是“引擎收摊之后发生了什么”（process.on('exit') 跑没跑、钩子里造的未处理
     // 拒结报没报出来），这些行在哨兵之后，只有把本场景当主场景单独起一个进程才看得见。
-    const processExitOutput = runCommand(
+    const processExitOutput = await runWithFreeDebuggerPort(
         `${label} process exit`,
         binaryPath,
         ["--audio-driver", "Dummy", "--headless", "--path", projectPath, "res://tests/process-exit/ProcessExit.tscn"],
@@ -474,7 +598,7 @@ function runHostProject(label: string, binaryPath: string) {
     // NODE_OPTIONS：引擎创建 Node 环境时明确不读这个环境变量，要验就只能从进程外面把它设进去。
     // 三个参数都是故意捣乱的：--max-http-header-size 与 --title 都能从脚本里读回效果，
     // --not-a-real-flag-jsb 是 node 不认识的参数（真读了，进程根本启动不了，哨兵就印不出来）。
-    const nodeOptionsOutput = runCommand(
+    const nodeOptionsOutput = await runWithFreeDebuggerPort(
         `${label} node options`,
         binaryPath,
         ["--audio-driver", "Dummy", "--headless", "--path", projectPath, "res://tests/node-options/NodeOptions.tscn"],
@@ -721,7 +845,7 @@ function checkWebExportOutput(label: string, exportDir: string) {
  *   扫描看不见 require/import，只靠它一定会漏文件；
  * - 脚本没有被换成 `.remap` 那种编译产物（换成脚本就找不回来了）。
  */
-function runDesktopPackExport(label: string, exportBinaryPath: string) {
+async function runDesktopPackExport(label: string, exportBinaryPath: string) {
     const packPath = join(testsBinDir, "desktop-export", "jsb-desktop.pck");
 
     rmSync(dirname(packPath), { recursive: true, force: true });
@@ -730,7 +854,7 @@ function runDesktopPackExport(label: string, exportBinaryPath: string) {
     const restorePreset = generateDesktopExportPreset(packPath);
 
     try {
-        runCommand(
+        await runWithFreeDebuggerPort(
             `${label} desktop pack`,
             exportBinaryPath,
             ["--headless", "--path", projectPath, "--export-pack", "DesktopPack", packPath],
@@ -1154,7 +1278,7 @@ async function runWebProject(label: string, exportBinaryPath: string, templatePa
     const restorePreset = generateWebExportPreset(templatePath, exportPath);
 
     try {
-        runCommand(`${label} export`, exportBinaryPath, ["--headless", "--path", projectPath, "--export-debug", "Web", exportPath], {
+        await runWithFreeDebuggerPort(`${label} export`, exportBinaryPath, ["--headless", "--path", projectPath, "--export-debug", "Web", exportPath], {
             cwd: projectPath,
         });
     } finally {
@@ -1657,8 +1781,32 @@ function buildWebRuntime(runtimeName: string) {
     return copyArtifact(expectedTemplatePath, targetName);
 }
 
+/**
+ * 清掉上一轮被硬杀留下的 override.cfg。
+ *
+ * 正常收摊时 runWithFreeDebuggerPort 会把它删干净；进程被 SIGKILL / Ctrl-C 打掉就留在了那里。
+ * 留着它，下次手工跑引擎就会用上一个莫名其妙的调试端口，所以矩阵开场先认出来删掉。
+ * 只认测试自己写的那种内容；别人自己放的 override.cfg 一律不动。
+ */
+function dropStaleDebuggerPortOverride(): void {
+    if (!existsSync(projectOverrideConfigPath)) {
+        return;
+    }
+
+    const text = readFileSync(projectOverrideConfigPath, "utf-8");
+
+    if (/^\[GodotJS\]$/m.test(text) && /^runtime\/debugger\/debugger_port=\d+$/m.test(text)) {
+        rmSync(projectOverrideConfigPath, { force: true });
+        console.log(`[调试端口] 清掉上一轮没收回的 ${projectOverrideConfigPath}`);
+        return;
+    }
+
+    console.log(`[调试端口] ${projectOverrideConfigPath} 不是测试写的，保持不动`);
+}
+
 async function main(): Promise<void> {
     ensureDir(testsBinDir);
+    dropStaleDebuggerPortOverride();
     const results: TestResult[] = [];
 
     // 先校能力清单：它只是些文本对应关系，几毫秒的事，但清单骗人时后面跑得再久也没意义。
@@ -1675,7 +1823,7 @@ async function main(): Promise<void> {
     const needsAnyWeb = needsWebBrowser;
     const needsHostNode = isRuntimeSelected("host-node") || needsAnyWeb;
 
-    runCommand("build tests/project TS", "pnpm", ["-C", projectPath, "build"], { cwd: moduleRoot });
+    await runWithFreeDebuggerPort("build tests/project TS", "pnpm", ["-C", projectPath, "build"], { cwd: moduleRoot });
 
     const hostNodeBinary = needsHostNode ? buildHostRuntime("node") : null;
     const webBrowserTemplate = needsWebBrowser ? buildWebRuntime("browser") : null;
@@ -1686,9 +1834,9 @@ async function main(): Promise<void> {
 
     for (const run of hostRuns) {
         try {
-            runHostProject(run.runtime, run.binary);
+            await runHostProject(run.runtime, run.binary);
             // 导出这一步只有 editor 构建能做，跟跑测试用的那份不一定是同一个。
-            runDesktopPackExport(run.runtime, resolveExportBinary(run.binary));
+            await runDesktopPackExport(run.runtime, resolveExportBinary(run.binary));
             results.push({ runtime: run.runtime, status: "PASS" });
         } catch (error) {
             results.push({ runtime: run.runtime, status: "FAIL", error: String(error) });
