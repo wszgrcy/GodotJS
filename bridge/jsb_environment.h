@@ -16,6 +16,7 @@
 #include "jsb_array_buffer_allocator.h"
 #include "jsb_type_convert.h"
 #include "../internal/jsb_internal.h"
+#include "../internal/jsb_settings.h"
 
 // get v8 string value from string name cache with the given name
 #define jsb_name(env, name) (env)->get_string_value(jsb_string_name(name))
@@ -128,6 +129,9 @@ namespace jsb
         impl::NodeState* node_ = nullptr;
 #endif
 
+        // 调试口实际开在了哪（没有 Node 环境的浏览器档永远为空串）。
+        String debugger_url_;
+
         ArrayBufferAllocator allocator_;
 
 #if JSB_THREADING
@@ -228,8 +232,9 @@ namespace jsb
             int initial_object_slots = 0;
             int initial_script_slots = 0;
 
-            // Port for the debugger. Disable if zero.
-            uint16_t debugger_port = 0;
+            // 调试口开在哪（取值见 internal::Settings 的 kDebuggerPort* 三个常量）。
+            // 默认不开：只有跑项目脚本的那份环境按设置去开，后台线程上那份环境不该各自再去抢一个端口。
+            int32_t debugger_port = internal::Settings::kDebuggerPortDisabled;
 
             Thread::ID thread_id = 0;
             Type type = Type::Default;
@@ -294,6 +299,10 @@ namespace jsb
         // Node 那边的账（拿 node 的 require 用）
         jsb_force_inline impl::NodeState* node_state() const { return node_; }
 #endif
+
+        // 实际开起来的调试口地址，就是 Node 自己报的那一份（端口可能是引擎挑的，后面还带调试目标编号）。
+        // 没开调试口就是空串。脚本里用 jsb.get_debugger_url() 读这个值。
+        const String& get_debugger_url() const { return debugger_url_; }
 
         jsb_force_inline internal::VariantInfoCollection& get_variant_info_collection() { return variant_info_collection_; }
 
@@ -437,8 +446,10 @@ namespace jsb
         // will reload until next load.
         ModuleReloadResult::Type mark_as_reloading(const StringName& p_name);
 
-        // 开调试口，用的就是 node 自带的调试器（前端是 DevTools）；端口 0 表示不开。
-        void start_debugger(uint16_t p_port);
+        // 开调试口，用的就是 node 自带的调试器（前端是 DevTools）。
+        // p_port 的取值与设置项一致：-1 不开，0 让引擎自己挑一个空闲端口，其他数字就用这个端口。
+        // 真开成了才把地址记下来，供 get_debugger_url() 读。
+        void start_debugger(int32_t p_port);
 
         // whether it's called from the same thread as the environment spawned
         jsb_force_inline bool is_caller_thread() const { return thread_id_ == Thread::UNASSIGNED_ID || Thread::get_caller_id() == thread_id_; }

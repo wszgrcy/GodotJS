@@ -449,6 +449,56 @@ namespace jsb
                 return err;
             }
 
+            // 端口交给引擎挑时最多试几回（见 Node::open_devtools）。正常第一回就成了，这里只是保证
+            // 端口问不出结果时能把失败说清楚，而不是没完没了地问下去。
+            constexpr int AUTO_DEBUGGER_PORT_ATTEMPTS = 8;
+
+            // 问操作系统要一个当下空闲的端口号：绑 127.0.0.1:0 时操作系统会直接分一个真端口并替我们占住，
+            // 把号码读出来再松手。松手到调试口真开上去之间有一小段空档，可能被人抢走，所以这里松手后
+            // 立刻用 try_debugger_port 再确认一次端口还空着；真被抢了也不算错，叫上面再问一个。
+            bool pick_free_debugger_port(uint16_t& r_port)
+            {
+                r_port = 0;
+
+                uv_loop_t loop;
+                if (uv_loop_init(&loop) != 0)
+                {
+                    return false;
+                }
+
+                uv_tcp_t probe;
+                if (uv_tcp_init(&loop, &probe) != 0)
+                {
+                    uv_loop_close(&loop);
+                    return false;
+                }
+
+                sockaddr_in address;
+                uv_ip4_addr("127.0.0.1", 0, &address);
+                int err = uv_tcp_bind(&probe, reinterpret_cast<const sockaddr*>(&address), 0);
+                if (err == 0)
+                {
+                    err = uv_listen(reinterpret_cast<uv_stream_t*>(&probe), 511, ignore_incoming);
+                }
+
+                sockaddr_in bound;
+                int name_len = sizeof(bound);
+                if (err == 0)
+                {
+                    err = uv_tcp_getsockname(&probe, reinterpret_cast<sockaddr*>(&bound), &name_len);
+                }
+                if (err == 0)
+                {
+                    r_port = ntohs(bound.sin_port);
+                }
+
+                uv_close(reinterpret_cast<uv_handle_t*>(&probe), [](uv_handle_t* p_handle) { jsb_unused(p_handle); });
+                for (int index = 0; index < 16 && uv_run(&loop, UV_RUN_NOWAIT) != 0; index++) {}
+                uv_loop_close(&loop);
+
+                return err == 0 && r_port != 0 && try_debugger_port(r_port) == 0;
+            }
+
             // 跑一段脚本并把结果当字符串取回来（脚本返回 undefined 或 null 时给空串）。跑不起来返回 false。
             bool run_script_as_string(v8::Isolate* isolate, v8::Local<v8::Context> context, const char* p_code,
                 String& r_result)
@@ -757,22 +807,13 @@ namespace jsb
             }
         }
 
-        bool Node::open_devtools(NodeState* state, v8::Isolate* isolate, v8::Local<v8::Context> context,
-            uint16_t p_port, bool p_wait, String& r_error)
+        // 把调试口开在指定的那一个端口上。开之前先从端口这一侧确认它现在归本进程，开完再从端口这一侧
+        // 确认真有人监听，两次都认账才算开成；Node 自己那边分不出真假（见 try_debugger_port 的说明）。
+        static bool open_devtools_on_port(NodeState* state, v8::Isolate* isolate,
+            v8::Local<v8::Context> context, uint16_t p_port, bool p_wait, String& r_url, String& r_error)
         {
+            r_url.clear();
             r_error.clear();
-
-            if (state == nullptr || state->env == nullptr)
-            {
-                r_error = "this environment has no Node runtime, there is no debugger to open";
-                return false;
-            }
-
-            if (p_port == 0)
-            {
-                r_error = "no debugger port was requested";
-                return false;
-            }
 
             // 先确认端口现在归本进程用。端口已被别的进程占住时根本不要去叫 Node 开：那样 Node 只会
             // 打一行自己的失败信息然后当没事发生，这个端口上监听的是别人的调试口。
@@ -852,7 +893,67 @@ namespace jsb
             }
 
             JSB_LOG(Log, "node: DevTools listens on %s", ws_url.utf8().get_data());
+            r_url = ws_url;
             return true;
+        }
+
+        bool Node::open_devtools(NodeState* state, v8::Isolate* isolate, v8::Local<v8::Context> context,
+            int32_t p_port, bool p_wait, String& r_url, String& r_error)
+        {
+            r_url.clear();
+            r_error.clear();
+
+            if (state == nullptr || state->env == nullptr)
+            {
+                r_error = "this environment has no Node runtime, there is no debugger to open";
+                return false;
+            }
+
+            if (p_port > 0)
+            {
+                return open_devtools_on_port(state, isolate, context, (uint16_t) p_port, p_wait, r_url, r_error);
+            }
+
+            if (p_port < 0)
+            {
+                r_error = vformat("%d is not a debugger port", (int) p_port);
+                return false;
+            }
+
+            // 端口交给引擎挑。一台机器上同时开着几份引擎（编辑器开着、游戏也开着、CI 上还并行跑）时，
+            // 写死的端口一定撞车，所以这里每回问操作系统要一个当下空闲的端口试一次，没成就换一个再来。
+            // 上限只是防着端口被这台机器耗干之类的情形一直问下去，每一次尝试都打进日志。
+            uint16_t last_candidate = 0;
+            for (int attempt = 1; attempt <= AUTO_DEBUGGER_PORT_ATTEMPTS; attempt++)
+            {
+                uint16_t candidate = 0;
+                if (!pick_free_debugger_port(candidate))
+                {
+                    JSB_LOG(Warning, "node: debugger port attempt %d/%d: the operating system handed out no free port",
+                        attempt, AUTO_DEBUGGER_PORT_ATTEMPTS);
+                    r_error = "the operating system handed out no free port";
+                    continue;
+                }
+
+                last_candidate = candidate;
+                JSB_LOG(Log, "node: the debugger port was left to the engine, trying 127.0.0.1:%d (attempt %d/%d)",
+                    (int) candidate, attempt, AUTO_DEBUGGER_PORT_ATTEMPTS);
+
+                String attempt_error;
+                if (open_devtools_on_port(state, isolate, context, candidate, p_wait, r_url, attempt_error))
+                {
+                    return true;
+                }
+
+                JSB_LOG(Warning, "node: debugger port attempt %d/%d on 127.0.0.1:%d did not work: %s",
+                    attempt, AUTO_DEBUGGER_PORT_ATTEMPTS, (int) candidate, attempt_error.utf8().get_data());
+                r_error = attempt_error;
+            }
+
+            r_url.clear();
+            r_error = vformat("asked for a free port %d times and none of them could be used (last one 127.0.0.1:%d: %s)",
+                AUTO_DEBUGGER_PORT_ATTEMPTS, (int) last_candidate, r_error.utf8().get_data());
+            return false;
         }
     }
 }

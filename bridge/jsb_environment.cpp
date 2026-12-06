@@ -1014,20 +1014,23 @@ namespace jsb
         }
     }
 
-    void Environment::start_debugger(uint16_t p_port)
+    void Environment::start_debugger(int32_t p_port)
     {
 #if JSB_WITH_NODE
         // 带 node 的环境用 node 自带的调试器，前端就是普通的 DevTools（ws://127.0.0.1:<端口>）。
         // 只能在这里开，也就是项目脚本还没开始加载的时候：V8 只把“当时已经有调试器客户端”时
         // 编译的脚本登记给 DevTools，晚一步开，先前加载的脚本在 DevTools 里看不到，断点也打不上。
-        if (p_port != 0 && node_ != nullptr)
+        if (p_port != internal::Settings::kDebuggerPortDisabled && node_ != nullptr)
         {
             JSB_HANDLE_SCOPE(isolate_);
 
+            String url;
             String reason;
             if (impl::Node::open_devtools(node_, isolate_, context_.Get(isolate_), p_port,
-                    internal::Settings::get_wait_for_debugger(), reason))
+                    internal::Settings::get_wait_for_debugger(), url, reason))
             {
+                // 记下真正生效的那份地址：端口可能是引擎自己挑的，用户手上没有“设置里那个数”可对。
+                debugger_url_ = url;
                 return;
             }
 

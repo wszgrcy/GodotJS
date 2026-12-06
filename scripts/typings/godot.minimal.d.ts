@@ -28,6 +28,14 @@ declare module "godot-jsb" {
     const impl: string;
 
     /**
+     * 本环境实际开起来的调试口地址，就是引擎日志里那句 `DevTools listens on` 后面那份
+     * （形如 `ws://127.0.0.1:<端口>/<调试目标编号>`）。设置项 `GodotJS/runtime/debugger/debugger_port`
+     * 填 0（默认值）时端口是引擎自己挑的，只在这儿查得到。调试口没开（设置成 -1，或者端口被别的进程
+     * 占着没开成）时返回空串。
+     */
+    function get_debugger_url(): string;
+
+    /**
      * Create godot Callable without a bound object.
      * @deprecated [WARNING] avoid using this function directly, use `Callable.create` instead.
      */

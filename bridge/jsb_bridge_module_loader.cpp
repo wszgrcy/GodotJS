@@ -103,6 +103,17 @@ namespace jsb
             info.GetReturnValue().Set(rval);
         }
 
+        // [js] function get_debugger_url(): string
+        // 本环境实际开起来的调试口地址（就是引擎日志里那句 DevTools listens on 后面的地址）。
+        // 设置里填 0 时端口是引擎挑的，没这个接口就没地方查实际端口；调试口没开成时返回空串。
+        void _get_debugger_url(const v8::FunctionCallbackInfo<v8::Value>& info)
+        {
+            v8::Isolate* isolate = info.GetIsolate();
+            v8::HandleScope handle_scope(isolate);
+            Environment* env = Environment::wrap(isolate);
+            info.GetReturnValue().Set(impl::Helper::new_string(isolate, env->get_debugger_url()));
+        }
+
         // function add_script_tool(constructor: GObjectConstructor): void;
         void _add_script_tool(const v8::FunctionCallbackInfo<v8::Value>& info)
         {
@@ -570,6 +581,7 @@ namespace jsb
             jsb_obj->Set(context, impl::Helper::new_string_ascii(isolate, "version"), impl::Helper::new_string(isolate, JSB_STRINGIFY(JSB_MAJOR_VERSION) "." JSB_STRINGIFY(JSB_MINOR_VERSION) "." JSB_STRINGIFY(JSB_PATCH_VERSION))).Check();
             jsb_obj->Set(context, impl::Helper::new_string_ascii(isolate, "impl"), impl::Helper::new_string(isolate, JSB_IMPL_VERSION_STRING)).Check();
             jsb_obj->Set(context, impl::Helper::new_string_ascii(isolate, "callable"), JSB_NEW_FUNCTION(context, _new_callable, {})).Check();
+            jsb_obj->Set(context, impl::Helper::new_string_ascii(isolate, "get_debugger_url"), JSB_NEW_FUNCTION(context, _get_debugger_url, {})).Check();
             jsb_obj->Set(context, impl::Helper::new_string_ascii(isolate, "to_array_buffer"), JSB_NEW_FUNCTION(context, _to_array_buffer, {})).Check();
 
             // jsb.internal

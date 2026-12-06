@@ -66,13 +66,15 @@ namespace jsb
             // context 收 Global：调用方那一帧未必已经开着 HandleScope，句柄只能在 scope 里读。
             static void pump(NodeState* state, v8::Isolate* isolate, const v8::Global<v8::Context>& context);
 
-            // 打开 node 自带的 DevTools 调试口（前端是 Chrome DevTools）。p_wait 为真时会卡到
-            // 前端连上来。只能在项目脚本还没加载的时候叫，迟了先前编译的脚本在 DevTools
-            // 里看不到。
-            // 返回 true = 端口上真的有人监听了（开之前先试绑一次、开完再试绑一次，两次都认账才算开成）；
+            // 打开 node 自带的 DevTools 调试口（前端是 Chrome DevTools）。p_port 的取值跟设置项一致：
+            // 0 = 引擎自己挑一个空闲端口（最多试 AUTO_DEBUGGER_PORT_ATTEMPTS 次，每次尝试都打进日志），
+            // 其他正数 = 就试这个端口。p_wait 为真时会卡到前端连上来。只能在项目脚本还没加载的时候叫，
+            // 迟了先前编译的脚本在 DevTools 里看不到。
+            // 返回 true = 端口上真的有人监听了（开之前先试绑一次、开完再试绑一次，两次都认账才算开成），
+            // 实际生效的地址（Node 自己报的那一份）写进 r_url；
             // 返回 false = 没开成，失败原因（哪个端口、为什么）写进 r_error。
             static bool open_devtools(NodeState* state, v8::Isolate* isolate, v8::Local<v8::Context> context,
-                uint16_t p_port, bool p_wait, String& r_error);
+                int32_t p_port, bool p_wait, String& r_url, String& r_error);
         };
     }
 }

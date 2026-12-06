@@ -24,6 +24,15 @@ namespace jsb::internal
 
     // use unnecessary first category layer (runtime and editor) to make the second layer shown as sections in project settings
 
+    // 调试口那几个设置项共用的说明文字：运行期那一份（项目设置）与编辑器那一份（编辑器设置）语义完全一致，
+    // 只是给谁用、谁能改不一样，所以措辞也只写一份，两边各自挂上去。
+    static constexpr char kDebuggerPortHelp[] =
+            "调试口（Chrome DevTools 协议）开在哪个端口。"
+            "0 = 由引擎自己挑一个当下空闲的端口：同时开好几个引擎（编辑器开着又跑游戏、CI 上并行跑）时谁也不抢谁，"
+            "实际挑到哪个端口看引擎日志里那句「node: DevTools listens on ...」，脚本里用 jsb.get_debugger_url() 读。"
+            "填具体端口号（1-65535）= 就用这个端口：端口被别的进程占着时调试口不会打开，日志会写「the debugger did not start」并说出是哪个端口。"
+            "-1 = 不开调试口。";
+
     static constexpr char kRtBridgeLoggingEnabled[] = JSB_MODULE_NAME_STRING "/runtime/bridge_logging_enabled";
     static constexpr char kRtDebuggerPort[] =     JSB_MODULE_NAME_STRING "/runtime/debugger/debugger_port";
     static constexpr char kRtDebuggerSourceMapBaseUrl[] =     JSB_MODULE_NAME_STRING "/runtime/debugger/source_map_base_url";
@@ -63,7 +72,10 @@ namespace jsb::internal
             if (EditorSettings::get_singleton())
             {
                 inited = true;
-                _EDITOR_DEF(kEdDebuggerPort, 9230, true);
+                _EDITOR_DEF(kEdDebuggerPort, 0, true);
+                // 说明文字得单独挂一份：_EDITOR_DEF 只能给名字和默认值，设置界面里的解释靠 hint_string。
+                EditorSettings::get_singleton()->add_property_hint(
+                        PropertyInfo(Variant::INT, kEdDebuggerPort, PROPERTY_HINT_NONE, kDebuggerPortHelp));
                 _EDITOR_DEF(kEdIgnoredClasses, PackedStringArray(), false);
                 _EDITOR_DEF(kEdAutogenPath, "gen/godot", false);
                 _EDITOR_DEF(kEdGenSceneDTS, true, false);
@@ -85,7 +97,14 @@ namespace jsb::internal
             inited = true;
             static constexpr char filter[] = "*." JSB_JAVASCRIPT_EXT ",*." JSB_COMMONJS_EXT ",*." JSB_MODULE_EXT ",*." JSB_TYPESCRIPT_EXT;
 
-            _GLOBAL_DEF(kRtDebuggerPort, 9229, JSB_SET_RESTART(true), JSB_SET_IGNORE_DOCS(false), JSB_SET_BASIC(false), JSB_SET_INTERNAL(false));
+            {
+                // 默认 0 = 引擎自己挑端口：调试口只开在 127.0.0.1，固定写一个端口只会让多开的引擎互相抢端口。
+                PropertyInfo DebuggerPort;
+                DebuggerPort.type = Variant::INT;
+                DebuggerPort.name = kRtDebuggerPort;
+                DebuggerPort.hint_string = kDebuggerPortHelp;
+                _GLOBAL_DEF(DebuggerPort, (int) Settings::kDebuggerPortAuto, JSB_SET_RESTART(true), JSB_SET_IGNORE_DOCS(false), JSB_SET_BASIC(false), JSB_SET_INTERNAL(false));
+            }
             _GLOBAL_DEF(kRtDebuggerSourceMapBaseUrl, "http://localhost:9230", JSB_SET_RESTART(false), JSB_SET_IGNORE_DOCS(false), JSB_SET_BASIC(false), JSB_SET_INTERNAL(false));
             _GLOBAL_DEF(kRtDebuggerWaitForDebugger, false, JSB_SET_RESTART(false), JSB_SET_IGNORE_DOCS(false), JSB_SET_BASIC(true),  JSB_SET_INTERNAL(false));
             _GLOBAL_DEF(kRtSourceMapEnabled, true, JSB_SET_RESTART(false), JSB_SET_IGNORE_DOCS(false), JSB_SET_BASIC(true),  JSB_SET_INTERNAL(false));
@@ -207,7 +226,7 @@ namespace jsb::internal
         return GLOBAL_GET(kRtBridgeLoggingEnabled);
     }
 
-    uint16_t Settings::get_debugger_port()
+    int32_t Settings::get_debugger_port()
     {
 #ifdef TOOLS_ENABLED
         if (Engine::get_singleton()->is_editor_hint())
