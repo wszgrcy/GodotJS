@@ -308,6 +308,27 @@
       ]
     },
     {
+      "id": "node-options-injection",
+      "title": "NODE_OPTIONS 里的 node 启动参数进不了这份引擎环境",
+      "note": "命令行 node 靠 NODE_OPTIONS 给每个进程统一加启动参数（改内存上限、开调试那些）；嵌进引擎之后这条路是关着的，创建 Node 环境时明确传了“不要读 NODE_OPTIONS”。两种走偏都很难查：把这一项去掉，宿主进程会在启动阶段被 node 自己拒掉（参数不认识就启动不了）；参数被读进来又与引擎打架，比如改进程名、改网络默认值。环境变量本身没被抹掉，脚本还读得到自己传了什么，只是引擎不理它。浏览器档没有 Node 启动参数这回事。",
+      "runtimes": [
+        "node"
+      ],
+      "checks": [
+        {
+          "kind": "scene",
+          "scene": "res://tests/node-options/NodeOptions.tscn",
+          "evidence": "http.maxHeaderSize 还是 node 的默认值"
+        },
+        {
+          "kind": "matrix",
+          "file": "scripts/test/run-runtime-matrix.mts",
+          "evidence": "--not-a-real-flag-jsb",
+          "reason": "NODE_OPTIONS 只能在进程外面设，场景用例自己设不了；矩阵那一步设入三个捣乱参数（两个能读回效果、一个 node 不认识），真被读了不是默认值就是进程起不来"
+        }
+      ]
+    },
+    {
       "id": "timer-clock",
       "title": "定时器时钟（setTimeout / setInterval）",
       "note": "延时按真实时间推进，卡顿期间流逝的时间会算进首次延时，clearInterval 之后不再触发。矩阵里另有一步单独起进程跑它（见 run-runtime-matrix.mts 的 timer clock）。",

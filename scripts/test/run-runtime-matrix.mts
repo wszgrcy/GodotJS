@@ -470,6 +470,30 @@ function runHostProject(label: string, binaryPath: string) {
             throw new Error(`${label} process exit: 输出里找不到「${needle}」——${missingMeans}`);
         }
     }
+
+    // NODE_OPTIONS：引擎创建 Node 环境时明确不读这个环境变量，要验就只能从进程外面把它设进去。
+    // 三个参数都是故意捣乱的：--max-http-header-size 与 --title 都能从脚本里读回效果，
+    // --not-a-real-flag-jsb 是 node 不认识的参数（真读了，进程根本启动不了，哨兵就印不出来）。
+    const nodeOptionsOutput = runCommand(
+        `${label} node options`,
+        binaryPath,
+        ["--audio-driver", "Dummy", "--headless", "--path", projectPath, "res://tests/node-options/NodeOptions.tscn"],
+        {
+            cwd: projectPath,
+            env: { NODE_OPTIONS: "--max-http-header-size=12345 --title=jsb-node-options-title --not-a-real-flag-jsb" },
+        }
+    );
+
+    assertProjectRunPassed(`${label} node options`, nodeOptionsOutput);
+
+    for (const [needle, missingMeans] of [
+        ["http.maxHeaderSize 还是 node 的默认值 -> 16384", "NODE_OPTIONS 里的 --max-http-header-size 生效了，引擎已经在读它"],
+        ["process.title 没有被 --title 改掉 -> false", "NODE_OPTIONS 里的 --title 生效了，进程名被脚本环境改掉了"],
+    ] as Array<[string, string]>) {
+        if (!nodeOptionsOutput.includes(needle)) {
+            throw new Error(`${label} node options: 输出里找不到「${needle}」——${missingMeans}`);
+        }
+    }
 }
 
 /**

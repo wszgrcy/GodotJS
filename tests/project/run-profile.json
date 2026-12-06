@@ -114,6 +114,13 @@
       "reason": "整套都是「require 用错了要报得清楚」那批断言，报的内容按 Node 的 CommonJS 加载器写；浏览器里的 require 只会报「请改用 import」，两边的报错文本对不上"
     },
     {
+      "scene": "res://tests/node-options/NodeOptions.tscn",
+      "runtimes": [
+        "node"
+      ],
+      "reason": "验的是 node 启动参数环境（NODE_OPTIONS）对这份引擎环境有没有影响：浏览器档没有 Node 启动参数这回事"
+    },
+    {
       "scene": "res://tests/process-exit/ProcessExit.tscn",
       "runtimes": [
         "node"
@@ -168,6 +175,10 @@
     {
       "path": "res://tests/reject/",
       "reason": "require 报错文本按 Node 的加载器写"
+    },
+    {
+      "path": "res://tests/node-options/",
+      "reason": "浏览器档没有 Node 启动参数这回事，NODE_OPTIONS 无从设起"
     },
     {
       "path": "res://tests/process-exit/",
