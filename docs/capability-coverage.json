@@ -500,16 +500,16 @@
     },
     {
       "id": "script-reload",
-      "title": "脚本热重载",
-      "note": "改完脚本不重启就能生效：编辑器构建里 JSB_SUPPORT_RELOAD 打开，脚本资源重载时 GodotJSScript::reload 会把那份模块换掉，实例上的原型换到新类上。",
+      "title": "改了脚本内容之后，那份模块被作废并重新执行",
+      "note": "热重载的全部逻辑就一个入口：让 Node 把这份模块从缓存里忘掉（JS 那边是 jsb.node.forget，C++ 那边是 Environment::forget_module；脚本资源这边的总入口是 Script.reload，它先比文件修改时间再比内容摘要，认改了才把脚本标成待重读，下一次用到这份脚本时重新读文件、重新执行，还活着的实例被重新挂到新写的类上）。CommonJS 形态这条路是通的：被点名的那一份重新执行、新代码生效，它 require 进来的模块不受影响（还在缓存里，拿回来还是同一个对象），要连依赖一起重跑得点名依赖。ES 模块（含 .ts）抹不掉：require(esm) 会在 CommonJS 缓存里留一项，forget 抹得掉那一项，但 Node 没给 ES 模块真正那份模块图留清除入口，改了文件再要一次还是旧代码，要拿新代码只能重启引擎；场景里那组「ES 那份」断言钉的就是这个，哪天 ES 能重跑了它会红。谁去调这个入口：在编辑器里是 EditorFileSystem 的源码变更检查（scan_sources()，编辑器切回前台时跑的那件事）查出文件变了，发 resources_reload 信号，EditorNode 再对缓存里的脚本调 reload_from_file()，走到 Script.reload。这一层已用无头编辑器手工验过一次（scan_sources 能发出 resources_reload 并驱动脚本重载；那条路上如果脚本还有活实例，当时的编辑器构建在重挂原型时会崩溃，游战里同样的重载正常，那个崩溃还没修），但没做成自动化：需要一个只在开关参数下干活的编辑器插件和一堆只为测试设的项目设置，不划算。浏览器档没有 Node 的模块缓存，也没有能清模块图的入口。",
       "runtimes": [
         "node"
       ],
       "checks": [
         {
-          "kind": "source",
-          "file": "weaver/jsb_script.cpp",
-          "reason": "重载由编辑器的文件变更通知触发，需要一个真编辑器和真文件改动，测试工程里没有能自己触发这条路的入口；目前只能在编辑器里手工确认"
+          "kind": "scene",
+          "scene": "res://tests/module-reload/ModuleReload.tscn",
+          "evidence": "忘掉之后再 require，新代码生效"
         }
       ]
     },

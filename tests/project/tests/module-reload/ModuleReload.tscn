@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://tests/module-reload/test-module-reload.ts" id="1_modreload"]
+
+[node name="ModuleReload" type="Node"]
+script = ExtResource("1_modreload")
