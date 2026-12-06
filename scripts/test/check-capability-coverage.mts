@@ -15,6 +15,7 @@ const moduleRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const projectPath = join(moduleRoot, "tests", "project");
 const inventoryPath = join(moduleRoot, "docs", "capability-coverage.json");
 const runProfilePath = join(projectPath, "run-profile.json");
+const projectConfigPath = join(projectPath, "project.godot");
 
 /** 场景脚本的源码：清单项的 evidence 要在这些文件里找 */
 const SCRIPT_EXTENSIONS = [".ts", ".js", ".mjs", ".cjs", ".gd"];
@@ -74,6 +75,22 @@ function readSuiteRuntimes(): Map<string, string[]> {
 	}
 
 	return suites;
+}
+
+/**
+ * 测试工程的入口场景（project.godot 里的 run/main_scene）。
+ *
+ * 入口场景不在 run-profile.json 的 suites 里——那份清单列的是要一幕一幕加载的套件，
+ * 入口场景就是拿着这份清单去加载它们的那段代码本身，写进去会让它加载自己。但它确实是
+ * 被跑到的：引擎一 `--path` 起这个工程，跑的就是它，这份对应关系由 project.godot 保证。
+ */
+function readMainScene(): string {
+	const text = readFileSync(projectConfigPath, "utf-8");
+	const match = /^run\/main_scene="(.+)"$/m.exec(text);
+	if (match === null) {
+		throw new Error(`${projectConfigPath} 里找不到 run/main_scene，没法确认测试工程的入口场景是哪一份`);
+	}
+	return match[1];
 }
 
 /** 场景所在目录里的脚本源码，拼成一段文本，用来找 evidence */
@@ -204,8 +221,11 @@ function checkScene(capability: Capability, check: CapabilityCheck, label: strin
 	}
 
 	const suiteRuntimes = suites.get(scenePath);
-	if (suiteRuntimes === undefined) {
-		fail(`${label}：${scenePath} 没登记进 run-profile.json 的 suites，也就是说这个场景根本没被跑过`);
+	// 不在 suites 里的场景只有一种可以是真的被跑到了：测试工程的入口场景（它自己就是
+	// 拿 suites 一幕幕加载套件的那段代码，写进去会让它加载自己）。
+	const isMainScene = suiteRuntimes === undefined && scenePath === readMainScene();
+	if (suiteRuntimes === undefined && !isMainScene) {
+		fail(`${label}：${scenePath} 没登记进 run-profile.json 的 suites，也不是测试工程的入口场景，也就是说这个场景根本没被跑过`);
 		return;
 	}
 
@@ -224,6 +244,11 @@ function checkScene(capability: Capability, check: CapabilityCheck, label: strin
 		return;
 	}
 
+	// 入口场景两边都跑（host-node 直接起工程，web-browser 跑的是导出包里的同一份 main_scene），
+	// 它没有 suites 记录可比对，跳过下面这段按档位的核对。
+	if (suiteRuntimes === undefined) {
+		return;
+	}
 	for (const runtime of capability.runtimes ?? []) {
 		if (!suiteRuntimes.includes(runtime)) {
 			fail(`${label}：清单说这项在 ${runtime} 档成立，但 ${scenePath} 在 run-profile.json 里只登记了 ${suiteRuntimes.join("/")}`);

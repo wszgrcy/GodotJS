@@ -3,7 +3,7 @@
     "GodotJS 能力清单：这份 JS 运行时对外承诺的能力，每一项都写清楚由哪个自动化检查看着。",
     "改了这个文件以后，跑 `node scripts/test/check-capability-coverage.mts` 校验；测试矩阵每次开跑前也会自动校验一遍。",
     "检查有五种：",
-    "  scene   —— 测试工程里的一个场景，evidence 是那个场景脚本源码里必须还在的断言文字（断言没了就报错）",
+    "  scene   —— 测试工程里的一个场景，evidence 是那个场景脚本源码里必须还在的断言文字（断言没了就报错）；这个场景要已经登记进 run-profile.json 的 suites，或者就是 project.godot 里的入口场景（入口场景自己不在 suites 里）",
     "  matrix  —— 由 scripts/test/run-runtime-matrix.mts 的某一步看着，evidence 是脚本里必须还在的代码片段",
     "  ui      —— 独立跑的自动化脚本，要真图形环境（开真窗口、真点鼠标），evidence 是脚本里必须还在的代码片段，reason 写清单在什么环境跑、跑什么命令",
     "  ci      —— 由 GitHub Actions 工作流里的某一步看着（file 指工作流文件），evidence 是那一步里必须还在的命令，reason 写清哪条工作流、哪个步骤、在什么条件下跑，以及本地怎么自己跑一遍",
@@ -426,16 +426,27 @@
     {
       "id": "run-profile-consistency",
       "title": "分档清单本身不能自相矛盾",
-      "note": "run-profile.json 是唯一登记处：哪些套件在哪个档跑、哪些路径只在 Node 档成立。运行前 tests/start.ts 会双向核对（不在浏览器跑的套件必须被 nodeOnlyPaths 盖住，在浏览器跑的必须不被盖住），漏登记当场报错。",
+      "note": "run-profile.json 是唯一登记处：哪些套件在哪个档跑、哪些路径只在 Node 档成立。核对写在测试工程的入口场景脚本 tests/start.ts 里，每档一起测试工程就先过一遍（套件没分档、不在这一档跑却没写理由、场景文件不在、不在浏览器跑的套件没被 nodeOnlyPaths 盖住、在浏览器跑的又被盖住了），任一条对不上就当场报错。入口场景自己不在 suites 里（它就是拿这份清单一幕幕加载套件的那段代码，写进去会让它加载自己），它被跑到靠 project.godot 的 run/main_scene 担保。",
       "runtimes": [
         "node",
         "web"
       ],
       "checks": [
         {
-          "kind": "source",
-          "file": "tests/project/tests/start.ts",
-          "reason": "由测试工程的入口在每次跑套件时核对，矩阵的每一档都从这里过；没有独立的用例文件，核对逻辑就写在 start.ts 里"
+          "kind": "scene",
+          "scene": "res://tests/Start.tscn",
+          "evidence": "套件名单和预载名单对不上"
+        },
+        {
+          "kind": "scene",
+          "scene": "res://tests/Start.tscn",
+          "evidence": "说自己在浏览器这档跑，却被 nodeOnlyPaths 排除了预载"
+        },
+        {
+          "kind": "matrix",
+          "file": "scripts/test/run-runtime-matrix.mts",
+          "evidence": "[\"--audio-driver\", \"Dummy\", \"--headless\", \"--path\", projectPath]",
+          "reason": "上面两条断言就住在测试工程的入口场景里，这一步负责把它跑起来：不带场景参数起整个测试工程（host-node 直接起、web-browser 跑的是导出包里的同一份 main_scene），入口场景里的分档核对跟着跑一遍"
         }
       ]
     },
