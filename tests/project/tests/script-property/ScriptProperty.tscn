@@ -1,0 +1,8 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://tests/script-property/test-script-property.mjs" id="1_scriptprop"]
+
+[node name="ScriptProperty" type="Node"]
+
+[node name="Runner" type="Node" parent="."]
+script = ExtResource("1_scriptprop")

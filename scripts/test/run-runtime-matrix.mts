@@ -68,6 +68,10 @@ const testFailureSentinelPrefix: string = "GODOTJS_TEST_PROJECT_FAILED:";
 const hostFailurePatterns: RegExp[] = [
     /\[jsb]\[Error]\s+exception thrown in function:/i,
     /^Uncaught\s+Error:/im,
+    // 脚本类装载时“从默认对象读/翻译属性初值”失败就会刷这两行。
+    // 只登记了属性、类上没给初值是合法用法（引擎静默按该类型的空值处理），
+    // 真出问题时这里必须响，不然默认值错了也没人知道。
+    /failed to (read|translate) the default value of/i,
 ];
 
 const hostPlatform: string = process.platform;

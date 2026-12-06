@@ -389,6 +389,40 @@ namespace jsb
             jsb_check(details->IsObject());
 
             Environment* environment = Environment::wrap(isolate);
+
+            // name 与 type 缺一不可。这两项不对时，属性会在后面解析属性表的环节被静默丢掉，
+            // 脚本那边只表现为“属性登记了但引擎问不到”，所以当场报错，并指出是哪一份原型的登记出了问题。
+            v8::Local<v8::Value> name_value;
+            if (!details->Get(context, impl::Helper::new_string_ascii(isolate, "name")).ToLocal(&name_value) ||
+                !name_value->IsString() || name_value.As<v8::String>()->Length() == 0)
+            {
+                impl::Helper::throw_error(isolate, jsb_format(
+                                                       "internal.add_script_property needs details.name to be a non-empty string (registering a property on '%s')",
+                                                       _describe_export_name(isolate, context, environment, target).utf8().get_data()));
+                return;
+            }
+
+            v8::Local<v8::Value> type_value;
+            if (!details->Get(context, impl::Helper::new_string_ascii(isolate, "type")).ToLocal(&type_value) || !type_value->IsInt32())
+            {
+                impl::Helper::throw_error(isolate, jsb_format(
+                                                       "internal.add_script_property needs details.type to be a Variant.Type value (registering property '%s' on '%s')",
+                                                       impl::Helper::to_string(isolate, name_value).utf8().get_data(),
+                                                       _describe_export_name(isolate, context, environment, target).utf8().get_data()));
+                return;
+            }
+
+            const int32_t type_int = type_value.As<v8::Int32>()->Value();
+            if (type_int < 0 || type_int >= Variant::VARIANT_MAX)
+            {
+                impl::Helper::throw_error(isolate, jsb_format(
+                                                       "internal.add_script_property: details.type of property '%s' is %d, which is not a Variant.Type value (valid: 0..%d)",
+                                                       impl::Helper::to_string(isolate, name_value).utf8().get_data(),
+                                                       type_int,
+                                                       (int) Variant::VARIANT_MAX - 1));
+                return;
+            }
+
             v8::Local<v8::Symbol> symbol = jsb_symbol(environment, ClassProperties);
             v8::Local<v8::Array> collection;
             uint32_t index;

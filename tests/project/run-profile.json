@@ -6,6 +6,7 @@
     { "scene": "res://tests/naming/Naming.tscn", "runtimes": ["node", "web"] },
     { "scene": "res://tests/extend/Extend.tscn", "runtimes": ["node", "web"] },
     { "scene": "res://tests/intl/Intl.tscn", "runtimes": ["node", "web"] },
+    { "scene": "res://tests/script-property/ScriptProperty.tscn", "runtimes": ["node", "web"] },
     { "scene": "res://tests/script-class/ScriptClass.tscn", "runtimes": ["node"], "reason": "用例要验静态 import / 动态 import / require 三条路拿到同一个模块；浏览器里根本没有 require（它只报“请改用 import”），第三条路在浏览器里不存在" },
     { "scene": "res://tests/timer/TimerClock.tscn", "runtimes": ["node", "web"] },
     { "scene": "res://tests/os-executor/OSExecutor.tscn", "runtimes": ["node"], "reason": "用例是 OS.execute(\"node\", [\"-v\"])：浏览器里拉不起任何进程，这条 API 在 web 构建里只能报错" },
@@ -36,6 +37,18 @@
     {
       "contains": "Failed to call: get_position. Bad this",
       "reason": "同上：naming 套件拿 prototype.position 当 name 行为的参照组"
+    },
+    {
+      "contains": "internal.add_script_property needs details.name",
+      "reason": "script-property 套件故意登记缺 name 与 name 为空串的属性，验的就是接口要拒绝这种登记；异常由用例接住，引擎仍会记一行错误日志"
+    },
+    {
+      "contains": "internal.add_script_property needs details.type",
+      "reason": "同上：这条拿的是没写 type 与 type 写成字符串两种坏登记"
+    },
+    {
+      "contains": "which is not a Variant.Type value",
+      "reason": "同上：这条拿的是 type 写成 Variant.Type 范围外的数（999）"
     }
   ]
 }

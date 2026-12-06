@@ -1760,15 +1760,36 @@ namespace jsb
             // read from the class default object
             for (auto& prop_kv : p_class_info.properties)
             {
-                v8::Local<v8::Value> value;
                 const ScriptPropertyInfo& prop_info = prop_kv.value;
+                v8::Local<v8::Value> value;
 
-                // try read default value from CDO.
-                // pretend nothing's wrong if failed by constructing a default value in-place
-                if (!class_default_object->Get(context, get_string_value(prop_kv.key)).ToLocal(&value)
-                    || !TypeConvert::js_to_gd_var(isolate, context, value, prop_info.type, prop_kv.value.default_value))
+                if (!class_default_object->Get(context, get_string_value(prop_kv.key)).ToLocal(&value))
                 {
-                    JSB_LOG(Warning, "failed to get/translate default value of '%s' from CDO", prop_kv.key);
+                    // 读不出值一般是属性自己那一侧出了错（比如它是个 getter，读的时候抛了异常）
+                    JSB_LOG(Warning, "failed to read the default value of '%s' from the default object of '%s'",
+                        prop_kv.key, p_class_info.js_class_name);
+                    ::jsb::internal::VariantUtil::construct_variant(prop_kv.value.default_value, prop_info.type);
+                    continue;
+                }
+
+                // 只登记了属性、类上没给初值是合法用法（值等构造之后或运行时再填）。
+                // 这里按该类型的空值处理，不报东西：这类属性在测试工程里每装一个就要刷两行警告，
+                // 真正的默认值问题反而被埋掉了。
+                // OBJECT 与 NIL 这两类本身允许空值（js_to_gd_var 对它们处理 null 不会报错），仍走下面的转换。
+                const bool no_default = value->IsNullOrUndefined()
+                    && prop_info.type != Variant::OBJECT && prop_info.type != Variant::NIL;
+                if (no_default)
+                {
+                    ::jsb::internal::VariantUtil::construct_variant(prop_kv.value.default_value, prop_info.type);
+                    continue;
+                }
+
+                if (!TypeConvert::js_to_gd_var(isolate, context, value, prop_info.type, prop_kv.value.default_value))
+                {
+                    // 类上的初值与登记的类型对不上（比如登记为 bool，初值却是个字符串）。
+                    // 默认值最后仍按该类型的空值填，但这个登记错误必须报出来
+                    JSB_LOG(Warning, "failed to translate the default value of '%s' (declared as %s) from the default object of '%s'",
+                        prop_kv.key, Variant::get_type_name(prop_info.type), p_class_info.js_class_name);
                     ::jsb::internal::VariantUtil::construct_variant(prop_kv.value.default_value, prop_info.type);
                 }
             }
