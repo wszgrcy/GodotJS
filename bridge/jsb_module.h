@@ -59,7 +59,11 @@ namespace jsb
         /// 这份模块的默认导出要不要按 Godot 脚本类去解析（工程自己的脚本算，装在 node_modules 里的包不算）
         bool is_script_module() const;
 
-#if JSB_SUPPORT_RELOAD && defined(TOOLS_ENABLED)
+#if JSB_SUPPORT_RELOAD
+        // 这三项跟「编辑器工具」没关系，只跟「磁盘上那份文件动过没有」有关：
+        // 比对时间戳与摘要、把模块标成待重读，走的是 Node 的模块缓存入口（Environment::forget_module），
+        // 导出的游戏进程里照样能用。以前这里还额外要求 TOOLS_ENABLED，于是模板构建（template_debug/release）
+        // 里 mark_as_reloading 恒为 false：Script.reload 返回 OK 却什么都没做，新实例读到的还是旧代码。
         bool reload_requested = false;
         uint64_t time_modified = 0;
         String hash;

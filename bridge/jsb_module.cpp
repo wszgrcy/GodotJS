@@ -14,7 +14,7 @@ namespace jsb
         return path.begins_with("res://") || path.begins_with("user://");
     }
 
-#if JSB_SUPPORT_RELOAD && defined(TOOLS_ENABLED)
+#if JSB_SUPPORT_RELOAD
     void LoadedScript::note_source_state()
     {
         if (source_info.source_filepath.is_empty())

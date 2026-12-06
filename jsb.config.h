@@ -52,7 +52,7 @@
 // print gc time cost in milliseconds
 #define JSB_PRINT_GC_TIME 1
 
-// (only available in editor build)
+// (needs Node's module cache: available both in the editor and in a packaged game process)
 // support hot-reload for javascript modules
 #define JSB_SUPPORT_RELOAD 1
 
