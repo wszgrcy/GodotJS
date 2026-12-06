@@ -279,7 +279,15 @@ namespace jsb
                     {
                         property_info.hint_string = impl::Helper::to_string(isolate, hint_string_val);
                     }
-                    property_info.usage = BridgeHelper::to_enum<PropertyUsageFlags>(context, obj->Get(context, jsb_name(environment, usage)), PROPERTY_USAGE_DEFAULT) | PROPERTY_USAGE_SCRIPT_VARIABLE;
+                    // usage 可以不写。V8 读对象上不存在的键会拿到 undefined，而 undefined 转整数是 0，
+                    // 直接交给 to_enum 就会把「没写」当成「写了 0」，属性就只剩 SCRIPT_VARIABLE 一位。
+                    // 存档与导出（把 .tres/.tscn 转成 .res/.scn）只保存带 PROPERTY_USAGE_STORAGE 的属性，
+                    // 少了这一位，这些属性永远不会被写进文件。没写时沿用 ScriptPropertyInfo 的默认值。
+                    if (v8::Local<v8::Value> usage_val; obj->Get(context, jsb_name(environment, usage)).ToLocal(&usage_val) && !usage_val->IsNullOrUndefined())
+                    {
+                        property_info.usage = BridgeHelper::to_enum<PropertyUsageFlags>(context, usage_val, PROPERTY_USAGE_DEFAULT);
+                    }
+                    property_info.usage = property_info.usage | PROPERTY_USAGE_SCRIPT_VARIABLE;
 
                     v8::Local<v8::Value> cache;
 

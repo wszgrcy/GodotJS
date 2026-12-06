@@ -2,6 +2,8 @@
 #define GODOTJS_TESTS_JSB_ANY_RUNTIME_H
 
 #include "jsb_test_helpers.h"
+#include "core/io/resource_loader.h"
+#include "core/object/script_language.h"
 #include "../../bridge/jsb_essentials.h"
 #include "../../impl/node/jsb_node.h"
 #include "../../bridge/jsb_object_db.h"
@@ -475,6 +477,33 @@ inst.free();
 console.assert(!gd.is_instance_valid(inst));
 )--", err);
         CHECK(err == OK);
+    }
+
+    // 脚本里登记的属性默认要能被存进文件。引擎写档（.tres/.tscn，以及导出时转成的 .res/.scn）
+    // 只写带 PROPERTY_USAGE_STORAGE 的属性：少了这一位，属性值在存盘那一步会被整条丢掉。
+    TEST_CASE("[jsb] script property usage defaults to storage")
+    {
+        GodotJSScriptLanguageIniter initer;
+
+        const Ref<Script> script = ResourceLoader::load("res://tests/resource/player-resource.ts");
+        REQUIRE(script.is_valid());
+
+        List<PropertyInfo> properties;
+        script->get_script_property_list(&properties);
+
+        int exported_count = 0;
+        for (const PropertyInfo& E : properties)
+        {
+            if (E.name != "health" && E.name != "attack")
+            {
+                continue;
+            }
+            const int usage = int(E.usage);
+            CHECK((usage & PROPERTY_USAGE_STORAGE) != 0);
+            CHECK((usage & PROPERTY_USAGE_SCRIPT_VARIABLE) != 0);
+            ++exported_count;
+        }
+        CHECK(exported_count == 2);
     }
 
     TEST_CASE("[jsb] load module")
