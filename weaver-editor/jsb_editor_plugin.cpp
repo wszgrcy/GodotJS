@@ -957,13 +957,26 @@ void GodotJSEditorPlugin::_on_confirm_overwrite()
         return;
     }
 
-    install_project_files([&](auto success) {
-        if (confirm_dialog_->pending_installs_callback_)
+    // 安装工程文件要等类型声明生成跑完才会回调，这个回调可能迟退到编辑器已经开始退出的时候。
+    // 这里按 ID 找回确认对话框：对话框已经被释放就直接结束，不要去碰已经不存在的内存。
+    ObjectID dialog_id = confirm_dialog_->get_instance_id();
+    install_project_files([dialog_id](bool success)
         {
-            confirm_dialog_->pending_installs_callback_(success);
-            confirm_dialog_->pending_installs_callback_ = {};
-        }
-    }, confirm_dialog_->pending_installs_);
+            InstallGodotJSPresetConfirmationDialog *dialog =
+                    Object::cast_to<InstallGodotJSPresetConfirmationDialog>(ObjectDB::get_instance(dialog_id));
+            if (dialog == nullptr)
+            {
+                JSB_LOG(Debug, "install finished after the confirm dialog was gone, nothing to report");
+                return;
+            }
+
+            if (dialog->pending_installs_callback_)
+            {
+                dialog->pending_installs_callback_(success);
+                dialog->pending_installs_callback_ = {};
+            }
+        },
+            confirm_dialog_->pending_installs_);
 }
 
 GodotJSEditorPlugin* GodotJSEditorPlugin::get_singleton()
