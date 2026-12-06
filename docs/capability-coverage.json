@@ -487,6 +487,21 @@
       ]
     },
     {
+      "id": "web-template-freshness",
+      "title": "浏览器档用的 web 模板不比源码旧",
+      "note": "浏览器档跑的是 web 模板包里那份 wasm。模板比 GodotJS 模块与引擎源码旧，跑的就是上一版引擎，新断言在上面失败报的是根本不存在的问题（真踩过：旧模板把 script-property 判负，手工重编才过）。矩阵开场就把模板时间与两处源码里改动最晚的那一处比一下，开输就报错退出并写出重编命令，不拿旧模板继续跑；GODOTJS_WEB_TEMPLATE 指定的那份也一样要过这条核对。",
+      "runtimes": [
+        "web"
+      ],
+      "checks": [
+        {
+          "kind": "matrix",
+          "file": "scripts/test/run-runtime-matrix.mts",
+          "evidence": "assertWebTemplateFresh"
+        }
+      ]
+    },
+    {
       "id": "web-pack-export",
       "title": "浏览器导出打包",
       "note": "浏览器读不到 .pck，导出时除了包还要在发布目录里写出工程自己的模块（.ts 已剥类型）、预载清单和导入映射；引擎自带模块也从二进制里剥一份出来落盘。跑完导出再把发布目录里的文件核对一遍。",

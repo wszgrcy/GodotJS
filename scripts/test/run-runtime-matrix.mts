@@ -460,8 +460,174 @@ function resolveExportBinary(hostBinaryPath: string | null): string {
 }
 
 function expectedWebTemplateNameForRuntime(runtimeName: string) {
-    const suffix = "web-browser";
-    return `godot.web.template_debug.wasm32.dlink.${suffix}.zip`;
+    return `godot.web.template_debug.wasm32.dlink.${webBuildSuffix}.zip`;
+}
+
+/** web 模板的 extra_suffix：模板文件名里那一段，也是重编命令里的那一个参数 */
+const webBuildSuffix = "web-browser";
+
+/**
+ * 现场编 web 模板的 scons 参数。
+ *
+ * 抽成一个函数是为了“报错里写的命令”与“真去编的时候用的命令”不会写成两份、然后互相跑偏。
+ */
+function webTemplateSconsArgs(): string[] {
+    return [
+        "platform=web",
+        "target=template_debug",
+        // dlink 必须开：浏览器那侧的桥靠 wasm 函数表拿 C++ 函数地址（Godot 只在 dlink 这档开
+        // -sLINKABLE/EXPORT_ALL），不开的话 jsbi_init 递过去的是普通地址，取函数会直接报错。
+        "dlink_enabled=yes",
+        // 调试符号关掉（与 CI 的 build_web.yml 一致）：开着符号编出的主 wasm V8 验证不过，
+        // 产物也从 10MB 跑到 500MB。
+        "debug_symbols=no",
+        "threads=yes",
+        `extra_suffix=${webBuildSuffix}`,
+        ...hostVulkanArgs,
+    ];
+}
+
+/** 会编进 web 模板的源码后缀：只比这些，比扫整棵树准，也不会被无关文件弄得天天“过期” */
+const webTemplateSourceExtensions = new Set([".cpp", ".h", ".hpp", ".c", ".cc", ".inl", ".js", ".py"]);
+
+/** 扫源码时跳过的目录：构建产物、依赖、文档与测试素材都不编进模板 */
+const webTemplateScanSkips = new Set([
+    ".git",
+    ".godot",
+    "bin",
+    "node_modules",
+    "__pycache__",
+    "tests",
+    "test",
+    "docs",
+    "doc",
+    "typings",
+    "out",
+    "dist",
+    "imported",
+]);
+
+/**
+ * 找出一个目录树里改动时间最晚的那个源码文件。
+ *
+ * scons 每编一次都会重写 `*.gen.*`（像 jsb.gen.h、register_module_types.gen.cpp），
+ * 那些是产物不是源码，跟着比会把“只是重编过一次主机引擎”误判成模板过期，所以跳过。
+ */
+function newestSourceUnder(root: string): { file: string; mtimeMs: number } | null {
+    let newest: { file: string; mtimeMs: number } | null = null;
+
+    const walk = (dir: string) => {
+        for (const entry of readdirSync(dir, { withFileTypes: true })) {
+            if (entry.name.startsWith(".") || webTemplateScanSkips.has(entry.name)) {
+                continue;
+            }
+
+            const fullPath = join(dir, entry.name);
+
+            if (entry.isDirectory()) {
+                walk(fullPath);
+                continue;
+            }
+
+            if (!entry.isFile() || entry.name.includes(".gen.")) {
+                continue;
+            }
+
+            const dot = entry.name.lastIndexOf(".");
+
+            if (dot < 0 || !webTemplateSourceExtensions.has(entry.name.slice(dot))) {
+                continue;
+            }
+
+            const mtimeMs = statSync(fullPath).mtimeMs;
+
+            if (newest === null || mtimeMs > newest.mtimeMs) {
+                newest = { file: fullPath, mtimeMs };
+            }
+        }
+    };
+
+    walk(root);
+
+    return newest;
+}
+
+function formatMtime(mtimeMs: number): string {
+    return new Date(mtimeMs).toISOString().replace("T", " ").slice(0, 19);
+}
+
+/** emsdk 的激活命令：能找到就写原文，找不到就让人自己按本机方式把 emcc 放进 PATH */
+function emsdkSetupHint(): string {
+    const candidates = [process.env.EMSDK ? join(process.env.EMSDK, "emsdk_env.sh") : "", "/opt/emsdk/emsdk_env.sh"];
+
+    for (const candidate of candidates) {
+        if (candidate.length > 0 && existsSync(candidate)) {
+            return `source ${candidate} && `;
+        }
+    }
+
+    return "（先把 emsdk 激活、让 emcc 在 PATH 里，再跑） ";
+}
+
+/**
+ * 模板过期就当场停手，不拿旧 wasm 继续跑。
+ *
+ * 浏览器档跑的是模板包里那份 wasm。模板比源码旧，跑的就是上一版引擎：新写的断言在旧 wasm
+ * 上失败，报出来的是一个根本不存在的问题（真踩过的坑：script-property 那条被旧模板判负，
+ * 手工重编模板才过）。自动重编没放进矩阵的理由有两个：一是 `--skip-builds` 的本意就是“不要编”，
+ * 把它变成“可能编上半小时”会把矩阵的超时撞穿；二是没装 emsdk 的机器（包括 CI 只跑产物那一步）
+ * 会因为重编多出一个看机器脸色的失败。所以这里只做一个判断：源码里只要有一个文件比模板新，
+ * 就直接报错退出，并把重编命令原文写上去。
+ */
+function assertWebTemplateFresh(templatePath: string): void {
+    const templateMtimeMs = statSync(templatePath).mtimeMs;
+    const roots: string[] = [moduleRoot];
+    let engineRoot: string | null = null;
+    let scanNote = "";
+
+    try {
+        engineRoot = godotRoot();
+        roots.push(engineRoot);
+    } catch {
+        scanNote = "（没找到引擎源码树，这一轮只按 GodotJS 模块的源码比；要一并比引擎源码就设 GODOT_ROOT）";
+    }
+
+    let newest: { file: string; mtimeMs: number } | null = null;
+
+    for (const root of roots) {
+        const found = newestSourceUnder(root);
+
+        if (found !== null && (newest === null || found.mtimeMs > newest.mtimeMs)) {
+            newest = found;
+        }
+    }
+
+    if (newest === null) {
+        throw new Error(
+            `${templatePath}：在 ${roots.join("、")} 里没找到一个可比较的源码文件，` +
+            "这条保质期核对没法放行（扫的是会编进模板的 .cpp/.h/.js/.py）",
+        );
+    }
+
+    if (newest.mtimeMs <= templateMtimeMs) {
+        console.log(
+            `[web template] 保质期核对通过：模板（${formatMtime(templateMtimeMs)}）不比源码里改动最晚的那一处旧` +
+            `（${newest.file}，${formatMtime(newest.mtimeMs)}）${scanNote}`,
+        );
+        return;
+    }
+
+    const whereToBuild = engineRoot !== null ? `在引擎源码树 ${engineRoot} 下跑` : "在引擎源码树下跑";
+
+    throw new Error(
+        `web 模板过期，不能拿它跑浏览器档：\n` +
+        `  模板  ${templatePath}，改动时间 ${formatMtime(templateMtimeMs)}\n` +
+        `  源码  ${newest.file}，改动时间 ${formatMtime(newest.mtimeMs)}，比模板新\n` +
+        `拿旧 wasm 跑新断言，测的是上一版引擎，报出来的问题当不得真。重编一份（下面这条参数与矩阵 build web 那一步同源）：\n` +
+        `  ${whereToBuild}：${emsdkSetupHint()}scons ${webTemplateSconsArgs().join(" ")}\n` +
+        `编完的模板在 ${join(godotBinDir(), expectedWebTemplateNameForRuntime("browser"))}；` +
+        `去掉 --skip-builds 重跑矩阵会自己编并拷到 tests/bin，也可以拿 GODOTJS_WEB_TEMPLATE 指向一份已经编好的新模板（它同样要过这条核对）。`,
+    );
 }
 
 function ensureDir(path: string) {
@@ -1726,9 +1892,8 @@ function buildHostRuntime(runtimeName: string) {
 
 function buildWebRuntime(runtimeName: string) {
     const targetName = `godot-web-${runtimeName}-template_debug.zip`;
-    const webBuildSuffix = "web-browser";
 
-    // 已经编好的 web 模板：浏览器测试只要一份模板包，模板从哪来不重要。
+    // 已经编好的 web 模板：浏览器测试只要一份模板包，模板从哪来不重要，但必须是手头这份代码编出来的。
     if (process.env.GODOTJS_WEB_TEMPLATE) {
         const prebuilt = resolve(process.env.GODOTJS_WEB_TEMPLATE);
 
@@ -1737,6 +1902,7 @@ function buildWebRuntime(runtimeName: string) {
         }
 
         console.log(`[web template] ${prebuilt} (GODOTJS_WEB_TEMPLATE)`);
+        assertWebTemplateFresh(prebuilt);
 
         return prebuilt;
     }
@@ -1753,24 +1919,18 @@ function buildWebRuntime(runtimeName: string) {
         }
 
         const newest = candidates.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
+
+        if (newest === undefined) {
+            throw new Error(`failed to locate copied ${runtimeName} web template`);
+        }
+
         console.log(`[web template] ${newest}${candidates.length > 1 ? " (两份取新的，另一份在 " + candidates.find((p) => p !== newest) + ")" : ""}`);
+        assertWebTemplateFresh(newest);
 
         return newest;
     }
 
-    const args = [
-        "platform=web",
-        "target=template_debug",
-        // dlink 必须开：浏览器那侧的桥靠 wasm 函数表拿 C++ 函数地址（Godot 只在 dlink 这档开
-        // -sLINKABLE/EXPORT_ALL），不开的话 jsbi_init 递过去的是普通地址，取函数会直接报错。
-        "dlink_enabled=yes",
-        // 调试符号关掉（与 CI 的 build_web.yml 一致）：开着符号编出的主 wasm V8 验证不过，
-        // 产物也从 10MB 跑到 500MB。
-        "debug_symbols=no",
-        "threads=yes",
-        `extra_suffix=${webBuildSuffix}`,
-        ...hostVulkanArgs,
-    ];
+    const args = webTemplateSconsArgs();
 
     runCommand(`build web ${runtimeName}`, "scons", args, { cwd: godotRoot() });
 
