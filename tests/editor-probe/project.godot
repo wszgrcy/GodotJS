@@ -1,0 +1,11 @@
+config_version=5
+
+[application]
+
+config/name="GodotJS editor UI probe"
+config/description="给 scripts/test/check-editor-ui.mts 用的空工程，只装一个探针插件"
+config/features=PackedStringArray("4.7")
+
+[editor_plugins]
+
+enabled=PackedStringArray("res://addons/probe/plugin.cfg")
