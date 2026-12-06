@@ -287,6 +287,27 @@
       ]
     },
     {
+      "id": "process-exit",
+      "title": "脚本结束不了进程，引擎退出时脚本侧的退出钩子照跑",
+      "note": "这个进程是引擎的，脚本只是住在里面的玩家代码：`process.exit()` / `process.reallyExit()` / 冲着自己来的 `process.kill()` 一律当场拒绝（报出谁想退、想退成什么码、正确的收摊路是 `get_tree().quit()`）并抛出异常，不能让一句从命令行世界抄来的代码把游戏关掉。反过来，引擎收摊时要把 `process` 上的 `exit` 钩子跑掉，钩子里刚造出来的未处理拒结也要照报。退出钩子那半边只有引擎收摊之后才看得见，所以矩阵单独起一个进程把场景当主场景跑（见 run-runtime-matrix.mts 的 process exit）。浏览器档没有这个进程，也没有这套退出钩子。",
+      "runtimes": [
+        "node"
+      ],
+      "checks": [
+        {
+          "kind": "scene",
+          "scene": "res://tests/process-exit/ProcessExit.tscn",
+          "evidence": "拒绝退出的那五条各报了一次"
+        },
+        {
+          "kind": "matrix",
+          "file": "scripts/test/run-runtime-matrix.mts",
+          "evidence": "PROCESS-EXIT-HOOK ran with exit code 0",
+          "reason": "退出钩子跑没跑、钩子里造的拒结报没报，只在引擎收摊之后的那半截输出里；这两行在哨兵之后，要单独起进程才能读到"
+        }
+      ]
+    },
+    {
       "id": "timer-clock",
       "title": "定时器时钟（setTimeout / setInterval）",
       "note": "延时按真实时间推进，卡顿期间流逝的时间会算进首次延时，clearInterval 之后不再触发。矩阵里另有一步单独起进程跑它（见 run-runtime-matrix.mts 的 timer clock）。",

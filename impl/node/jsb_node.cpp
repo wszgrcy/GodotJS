@@ -201,6 +201,197 @@ namespace jsb
                 }
             }
 
+            // 报错文本：日志里那一行与抛给脚本的异常用同一句，免得两边说法不一致。
+            String termination_refusal_message(const String& p_api, const String& p_wanted)
+            {
+                return String("GodotJS: ") + p_api +
+                    String(" cannot end the game process. The process belongs to the engine, so no script is allowed to shut it down") +
+                    (p_wanted.is_empty() ? String() : String(" (requested: ") + p_wanted + String(")")) +
+                    String(". To close the game, call get_tree().quit() instead; the engine then runs the scripts' exit handlers on its way out.");
+            }
+
+            void refuse_termination(v8::Isolate* isolate, const String& p_api, const String& p_wanted)
+            {
+                const String message = termination_refusal_message(p_api, p_wanted);
+                JSB_LOG(Error, "node: %s", message.utf8().get_data());
+                isolate->ThrowError(Helper::new_string(isolate, message));
+            }
+
+            /**
+             * “把进程结束掉”这一类调用的挡箭牌：直接拒绝并抛出异常。
+             *
+             * 这个进程是 Godot 的，不是 node 的。脚本里一句 `process.exit()` 就把玩家的游戏关掉，
+             * 是嵌了 node 之后最坏的一种可能：任何一份从命令行世界抄来的代码、任何一个 npm 包里
+             * 的“出错就退”分支，都能在玩家毫无防备的时候把游戏关掉。所以这里一律挡下，
+             * 并且把话说明白：谁想退、想退成什么码、正确的收摊路是哪一条。
+             *
+             * 挡下之后抛异常，不是静悄悄返回：调用方写 `process.exit()` 的时候，它认定自己后面
+             * 的代码不会再跑了，让它继续往下跑反而更难查。
+             */
+            void RefuseTermination(const v8::FunctionCallbackInfo<v8::Value>& p_info)
+            {
+                v8::Isolate* isolate = p_info.GetIsolate();
+                const v8::HandleScope scope(isolate);
+
+                if (isolate->GetCurrentContext().IsEmpty())
+                {
+                    return;
+                }
+
+                const String api = p_info.Data()->IsString()
+                    ? Helper::to_string(isolate, p_info.Data())
+                    : String("process.exit()");
+                const String wanted = p_info.Length() > 0
+                    ? Helper::to_string_without_side_effect(isolate, p_info[0])
+                    : String();
+
+                refuse_termination(isolate, api, wanted);
+            }
+
+            /**
+             * `process.kill` 只对“冲着自己来的”那一次挡下，发给子进程的信号照旧放行。
+             *
+             * 不挡的话 `process.kill(process.pid)` 一发 SIGTERM 就把游戏带走了，和 `process.exit()`
+             * 是同一个洞。信号传 0 只是在探活（不会真的送信号），不在被挡的范围里。
+             * Data 里带的是 `process.kill` 的原件，放行时转发给它。
+             */
+            void GuardOwnProcessKill(const v8::FunctionCallbackInfo<v8::Value>& p_info)
+            {
+                v8::Isolate* isolate = p_info.GetIsolate();
+                const v8::HandleScope scope(isolate);
+                const v8::Local<v8::Context> context = isolate->GetCurrentContext();
+
+                if (context.IsEmpty() || !p_info.Data()->IsFunction())
+                {
+                    return;
+                }
+
+                // 没传目标就没什么可判的，交给 node 自己报参数错。
+                if (p_info.Length() < 1 || !p_info[0]->IsNumber())
+                {
+                    return;
+                }
+
+                v8::Local<v8::Value> process_value;
+                v8::Local<v8::Value> own_pid_value;
+                if (!context->Global()->Get(context, Helper::new_string_ascii(isolate, "process")).ToLocal(&process_value) ||
+                        !process_value->IsObject() ||
+                        !process_value.As<v8::Object>()
+                             ->Get(context, Helper::new_string_ascii(isolate, "pid"))
+                             .ToLocal(&own_pid_value) ||
+                        !own_pid_value->IsNumber())
+                {
+                    return;
+                }
+
+                const double own_pid = own_pid_value.As<v8::Number>()->Value();
+                const double target = p_info[0].As<v8::Number>()->Value();
+                // 不传信号就是 SIGTERM(15)，node 自己的默认值
+                const int64_t signum = p_info.Length() > 1 ? p_info[1]->Int32Value(context).FromMaybe(15) : 15;
+
+                // 目标是自己、是 0（本进程组）或者负数（某个进程组）时，这一发都够得着游戏进程，挡下。
+                // 信号 0 不送信号，只是在问“这个进程在不在”，放行。
+                if ((target == own_pid || target <= 0) && signum != 0)
+                {
+                    const String wanted = String("pid ") + itos(static_cast<int64_t>(target)) +
+                        String(" with signal ") + itos(signum);
+                    refuse_termination(isolate, "process.kill()", wanted);
+                    return;
+                }
+
+                const v8::Local<v8::Function> original = p_info.Data().As<v8::Function>();
+                std::vector<v8::Local<v8::Value>> args;
+                for (int index = 0; index < p_info.Length(); index++)
+                {
+                    args.push_back(p_info[index]);
+                }
+
+                v8::Local<v8::Value> result;
+                if (original->Call(context, process_value, static_cast<int>(args.size()), args.empty() ? nullptr : args.data())
+                            .ToLocal(&result))
+                {
+                    p_info.GetReturnValue().Set(result);
+                }
+            }
+
+            // 把“结束进程”那几个口子堵上：exit / reallyExit / 冲着自己来的 kill。
+            // （process.abort 不用挡：这份 node 环境本来就把它的调用判成不支持。）
+            void install_process_guards(v8::Isolate* isolate, v8::Local<v8::Context> context)
+            {
+                v8::Local<v8::Value> process_value;
+                if (!context->Global()->Get(context, Helper::new_string_ascii(isolate, "process")).ToLocal(&process_value) ||
+                        !process_value->IsObject())
+                {
+                    JSB_LOG(Warning, "node: no process object found, so the game process is not protected against scripts");
+                    return;
+                }
+                const v8::Local<v8::Object> process = process_value.As<v8::Object>();
+
+                for (const char* name : { "exit", "reallyExit" })
+                {
+                    // 只堵 node 自己确实有的那个口子，不给它凭空造一个出来。
+                    v8::Local<v8::Value> original;
+                    if (!process->Get(context, Helper::new_string_ascii(isolate, name)).ToLocal(&original) ||
+                            !original->IsFunction())
+                    {
+                        continue;
+                    }
+
+                    v8::Local<v8::Function> guard;
+                    if (v8::Function::New(context, RefuseTermination,
+                                Helper::new_string_ascii(isolate, String("process.") + name + "()"))
+                                .ToLocal(&guard))
+                    {
+                        process->Set(context, Helper::new_string_ascii(isolate, name), guard).Check();
+                    }
+                }
+
+                v8::Local<v8::Value> kill_value;
+                if (process->Get(context, Helper::new_string_ascii(isolate, "kill")).ToLocal(&kill_value) && kill_value->IsFunction())
+                {
+                    // 原件当 Data 递给自己的守卫，放行时转发，C++ 这边不留长期引用
+                    v8::Local<v8::Function> guard;
+                    if (v8::Function::New(context, GuardOwnProcessKill, kill_value).ToLocal(&guard))
+                    {
+                        process->Set(context, Helper::new_string_ascii(isolate, "kill"), guard).Check();
+                    }
+                }
+            }
+
+            /**
+             * 引擎收摊时把脚本侧的退出钩子跑掉。
+             *
+             * node 自己是在 `node::Start` 那条路的末尾发 `exit` 事件的（跑完主循环 → 发 exit → 拆环境）。
+             * 嵌在引擎里没有“跑完主循环”那一刻：主循环是 Godot 的，引擎说退就退。不补这一脚，
+             * 用户脚本里 `process.on('exit', ...)` 写得再好也永远不会响，收尾该落盘的东西一声不响地丢了。
+             *
+             * 要在 `node::Stop` 之前发：node 一进入 stopping 就不再跑 process 的 tick 队列，
+             * 钩子里刚造出来的未处理拒结会被吐掉。外层那个回调作用域就是 node 跑 tick 的地方，
+             * 跟着 `Node::pump` 每帧的做法一致。
+             */
+            void emit_process_exit(NodeState* state, v8::Isolate* isolate, v8::Local<v8::Context> context)
+            {
+                constexpr char source[] = R"JS(
+(() => {
+	// node 用它防止 exit 钩子被套第二遍，这里照它的做法先立牌子。
+	process._exiting = true;
+	process.emit("exit", process.exitCode >>> 0);
+})();
+)JS";
+
+                const node::CallbackScope turn(state->env, context->Global(), { 0, 0 });
+                const v8::TryCatch try_catch(isolate);
+                const v8::MaybeLocal<v8::Value> result = Helper::eval(isolate, context,
+                        source, static_cast<int>(sizeof(source) - 1), "jsb.node.exit-hooks.js");
+                isolate->PerformMicrotaskCheckpoint();
+
+                if (result.IsEmpty())
+                {
+                    const CharString detail = describe_error(isolate, context, try_catch.Exception()).utf8();
+                    JSB_LOG(Error, "node: a script's exit handler failed and the rest of it was skipped: %s", detail.get_data());
+                }
+            }
+
             // 转 libuv 与 node 线程池的任务，直到这一轮没有事情可做。收尾时用，上限只是防止转不干净时挂死。
             void drain(NodeState* state, v8::Isolate* isolate)
             {
@@ -378,6 +569,7 @@ namespace jsb
                 add_process_listener(isolate, context, "uncaughtException", ReportUncaughtException);
                 add_process_listener(isolate, context, "unhandledRejection", ReportUnhandledRejection);
                 add_process_listener(isolate, context, "rejectionHandled", ReportLateHandledRejection);
+                install_process_guards(isolate, context);
 
                 if (p_background_thread)
                 {
@@ -398,8 +590,16 @@ namespace jsb
 
             if (state->env)
             {
+                {
+                    v8::HandleScope handle_scope(isolate);
+                    const v8::Local<v8::Context> context = isolate->GetCurrentContext();
+                    if (!context.IsEmpty())
+                    {
+                        emit_process_exit(state, isolate, context);
+                    }
+                }
+
                 // 只停，不让它顺手 terminate isolate：isolate 还要留给后面的收尾用。
-                // 这一段跑在 isolate 还进入着的时候：process 的 exit 钩子要执行 JS。
                 node::Stop(state->env, node::StopFlags::kDoNotTerminateIsolate);
                 drain(state, isolate);
                 node::FreeEnvironment(state->env);

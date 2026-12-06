@@ -114,6 +114,13 @@
       "reason": "整套都是「require 用错了要报得清楚」那批断言，报的内容按 Node 的 CommonJS 加载器写；浏览器里的 require 只会报「请改用 import」，两边的报错文本对不上"
     },
     {
+      "scene": "res://tests/process-exit/ProcessExit.tscn",
+      "runtimes": [
+        "node"
+      ],
+      "reason": "验的是 process 上的 exit / reallyExit / kill 与引擎退出钩子：浏览器构建里既没有那个进程，也没有这套退出钩子"
+    },
+    {
       "scene": "res://tests/web-subset/WebSubset.tscn",
       "runtimes": [
         "web"
@@ -161,6 +168,10 @@
     {
       "path": "res://tests/reject/",
       "reason": "require 报错文本按 Node 的加载器写"
+    },
+    {
+      "path": "res://tests/process-exit/",
+      "reason": "浏览器构建没有 process 那套退出接口，也没有引擎退出钩子"
     },
     {
       "path": "res://tests/esm/",

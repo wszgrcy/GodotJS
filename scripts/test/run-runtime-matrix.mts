@@ -450,6 +450,26 @@ function runHostProject(label: string, binaryPath: string) {
     );
 
     assertProjectRunPassed(`${label} debug channel`, debugOutput);
+
+    // 退出钩子：要验的是“引擎收摊之后发生了什么”（process.on('exit') 跑没跑、钩子里造的未处理
+    // 拒结报没报出来），这些行在哨兵之后，只有把本场景当主场景单独起一个进程才看得见。
+    const processExitOutput = runCommand(
+        `${label} process exit`,
+        binaryPath,
+        ["--audio-driver", "Dummy", "--headless", "--path", projectPath, "res://tests/process-exit/ProcessExit.tscn"],
+        { cwd: projectPath }
+    );
+
+    assertProjectRunPassed(`${label} process exit`, processExitOutput);
+
+    for (const [needle, missingMeans] of [
+        ["PROCESS-EXIT-HOOK ran with exit code 0", "引擎收摊时没把脚本的 process.on('exit') 钩子跑掉"],
+        ["unhandled promise rejection: Error: jsbexit-in-exit-hook", "退出钩子里刚造出来的未处理拒结被吐掉了"],
+    ] as Array<[string, string]>) {
+        if (!processExitOutput.includes(needle)) {
+            throw new Error(`${label} process exit: 输出里找不到「${needle}」——${missingMeans}`);
+        }
+    }
 }
 
 /**
