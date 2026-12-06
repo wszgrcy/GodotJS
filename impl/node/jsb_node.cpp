@@ -24,8 +24,6 @@ namespace jsb
             // 这个 isolate 的 libuv 循环：主环境用进程共用的，跑在别的线程上的环境自带一个
             uv_loop_t* loop = nullptr;
             bool loop_owned = false;
-
-            v8::Global<v8::Function> require;
         };
 
         namespace
@@ -340,8 +338,8 @@ namespace jsb
             const std::string argv0(exe.get_data() ? exe.get_data() : "godot");
 
             // 这里的开关都是给“引擎里跑 Node”这件事定规矩的（每份环境都按同一套规矩跑）：
-            // - kNoRegisterESMLoader: import 由 GodotJS 自己的解析器负责（res:// 只有引擎读得到），
-            //   两边都挂钩子会互相覆盖。
+            // - kNoRegisterESMLoader: 不让 Node 在建环境时预先注册它那套只认磁盘路径的 ES 模块加载器；
+            //   res:// 下的模块由后面装的加载钩子负责（见 bridge/jsb_node_module_hooks.cpp），两边都挂钩子会互相覆盖。
             // - kNoGlobalSearchPaths: 不去 $HOME/.node_modules 和 NODE_PATH 里找模块，
             //   打出来的游戏不该被玩家机器上装了什么影响。
             // - kNoStartDebugSignalHandler: 不去占 SIGUSR1。调试口另说，见 open_devtools。
@@ -364,15 +362,10 @@ namespace jsb
                     return false;
                 }
 
-                // 不跑用户的主脚本，只把 node 的 require 抄下来：res:// 之外的模块（node: 内置模块、
-                // 磁盘上的 node_modules）都从它走。给个空的 main 让 node 把自举跑完。
+                // 给个空的 main 让 node 把自举跑完（不跑用户的主脚本：项目的主脚本由引擎自己按阅读节奏跑）。
                 const v8::MaybeLocal<v8::Value> loaded = node::LoadEnvironment(state->env,
-                    [state, isolate](const node::StartExecutionCallbackInfo& info) -> v8::MaybeLocal<v8::Value>
+                    [isolate](const node::StartExecutionCallbackInfo& info) -> v8::MaybeLocal<v8::Value>
                     {
-                        if (!info.native_require.IsEmpty())
-                        {
-                            state->require.Reset(isolate, info.native_require.As<v8::Function>());
-                        }
                         return v8::MaybeLocal<v8::Value>(v8::Undefined(isolate));
                     });
 
@@ -403,8 +396,6 @@ namespace jsb
                 return;
             }
 
-            state->require.Reset();
-
             if (state->env)
             {
                 // 只停，不让它顺手 terminate isolate：isolate 还要留给后面的收尾用。
@@ -429,8 +420,6 @@ namespace jsb
             {
                 return;
             }
-
-            state->require.Reset();
 
             // 登记过的 isolate 只能这么放：先解除登记再释放，否则下一个 isolate 拿到同一个地址时
             // 会撞上上一个留下的记录。它内部已经包含了 isolate 自身的释放，不要再 Dispose()。
@@ -490,15 +479,6 @@ namespace jsb
                 // 所以每轮必须自己清一次队列，否则 await 永远接不上。
                 isolate->PerformMicrotaskCheckpoint();
             }
-        }
-
-        v8::Local<v8::Function> Node::get_require(NodeState* state, v8::Isolate* isolate)
-        {
-            if (!state || state->require.IsEmpty())
-            {
-                return v8::Local<v8::Function>();
-            }
-            return state->require.Get(isolate);
         }
 
         bool Node::open_devtools(NodeState* state, v8::Isolate* isolate, v8::Local<v8::Context> context,

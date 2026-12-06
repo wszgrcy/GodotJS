@@ -145,8 +145,8 @@ GodotJSEditorPlugin::GodotJSEditorPlugin()
     add_install_file({ "jsb.runtime.d.ts", "res://" JSB_TYPE_ROOT, jsb::weaver::CH_TYPESCRIPT | jsb::weaver::CH_D_TS });
 
     // obsolete files (for upgrading from old versions)
+    // 早期版本装进项目的类型声明，文件名跟现在的不一样。这里只负责在升级时把它们删掉。
     add_install_file({ "jsb.bundle.d.ts", "res://" JSB_TYPE_ROOT, jsb::weaver::CH_TYPESCRIPT | jsb::weaver::CH_D_TS | jsb::weaver::CH_OBSOLETE});
-    // 以前这两份类型声明是用 tsc 从打包好的 AMD 产物里导出来的，名字里带着 bundle；现在改成手写的那两份。
     add_install_file({ "jsb.runtime.bundle.d.ts", "res://" JSB_TYPE_ROOT, jsb::weaver::CH_TYPESCRIPT | jsb::weaver::CH_D_TS | jsb::weaver::CH_OBSOLETE});
     add_install_file({ "jsb.editor.bundle.d.ts", "res://" JSB_TYPE_ROOT, jsb::weaver::CH_TYPESCRIPT | jsb::weaver::CH_D_TS | jsb::weaver::CH_OBSOLETE});
     // worker 现在就是 node 的 worker_threads，不再有 godot.worker 这套类型声明。

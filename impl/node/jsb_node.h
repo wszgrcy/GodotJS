@@ -14,7 +14,7 @@ namespace jsb
 {
     namespace impl
     {
-        // Node 那边替一个 Environment 记住的东西：它建的 isolate 数据、libuv 循环、node 的 require。
+        // Node 那边替一个 Environment 记住的东西：它建的 isolate 数据与 libuv 循环。
         // 定义在 jsb_node.cpp 里，外面只拿指针，免得 node 的头文件扩散到整个模块。
         struct NodeState;
 
@@ -65,10 +65,6 @@ namespace jsb
             // 主环境每帧一次；缺了它 setTimeout、fs 的异步回调、await 的后半段都不会兑现。
             // context 收 Global：调用方那一帧未必已经开着 HandleScope，句柄只能在 scope 里读。
             static void pump(NodeState* state, v8::Isolate* isolate, const v8::Global<v8::Context>& context);
-
-            // node 的 require。GodotJS 自己的 require 处理不了 node: 内置模块和真实磁盘上的
-            // node_modules，就转给它。
-            static v8::Local<v8::Function> get_require(NodeState* state, v8::Isolate* isolate);
 
             // 打开 node 自带的 DevTools 调试口（ws://127.0.0.1:<p_port>）。p_wait 为真时会卡到
             // 前端连上来。只能在项目脚本还没加载的时候叫，迟了先前编译的脚本在 DevTools
