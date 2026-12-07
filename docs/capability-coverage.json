@@ -169,6 +169,36 @@
       ]
     },
     {
+      "id": "scene-script-ext-resource-path",
+      "title": "场景 ext_resource 里的脚本路径：写的就是加载的那一份",
+      "note": "场景给节点挂 JS 脚本时，ext_resource 的 path 精确命中那个文件：.js/.mjs/.cjs/.ts 四种都测；.cts/.mts 引擎不认（报 no loader found，节点不挂脚本）。源文件与同名产物都在时用 .ts 源文件，引擎不会改指同名的 .js；uid 与 path 不一致时以 uid 为准。路径写错时 load 返回 null，场景里那一行被丢掉，节点不挂脚本。",
+      "runtimes": [
+        "node"
+      ],
+      "checks": [
+        {
+          "kind": "scene",
+          "scene": "res://tests/tscn-script/TscnScript.tscn",
+          "evidence": "Script 资源的路径就是场景里写的那份"
+        }
+      ]
+    },
+    {
+      "id": "module-specifier-layers",
+      "title": "模块说明符分层：GodotJS 这层管协议路径，Node 的解析器管 node_modules 那套",
+      "note": "res:// / user:// / 磁盘绝对路径 / 从工程根起算的说明符由 GodotJS 的加载器直接映射；node_modules 查找、package.json 的 exports/main、上层 package.json 的 type、.d.ts 不当模块这些是 Node 的解析器在做。边界钉死：res:// 与 user:// 不展开目录 index、不补后缀（裸名只当字面路径）；磁盘绝对路径那一侧不探 .ts 后缀；协议根（user:// 那一层）那份 package.json 的 type 不参与格式判定；ESM 场景脚本里的 require 只吃绝对说明符，相对说明符的基准是 res://__node_esm_entry__.js 而不是本文件。Node 的解析器不探 .ts：不写后缀、指目录、写 .js 后缀这三种想够到 .ts 的写法只有 GodotJS 这层认。",
+      "runtimes": [
+        "node"
+      ],
+      "checks": [
+        {
+          "kind": "scene",
+          "scene": "res://tests/module-resolution/ModuleResolution.tscn",
+          "evidence": "协议根那份 package.json 不参与判定"
+        }
+      ]
+    },
+    {
       "id": "node-builtin-modules",
       "title": "Node 内置模块（node:fs / node:path / node:module 这些）",
       "note": "内置模块是真 Node 给的，不是我们自己写的替代品；node: 前缀与不带前缀两种写法都要能取到。",

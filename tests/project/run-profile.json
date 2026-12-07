@@ -86,6 +86,20 @@
       "reason": "整套测的都是 Node 的 require 与模块解析：module.paths、NODE_PATH、目录 index、require.main、CommonJS 与 ESM 的互操作，还有等不到的顶层 await；浏览器把这些交给了原生 import，语义对不齐的部分本来就该由浏览器明确报错"
     },
     {
+      "scene": "res://tests/tscn-script/TscnScript.tscn",
+      "runtimes": [
+        "node"
+      ],
+      "reason": "脚本文件的扩展名与 Node 的模块格式对应关系只在 Node 档成立，浏览器档没有 Node"
+    },
+    {
+      "scene": "res://tests/module-resolution/ModuleResolution.tscn",
+      "runtimes": [
+        "node"
+      ],
+      "reason": "说明符的解析规则由 Node 的加载器给出，浏览器档没有 Node"
+    },
+    {
       "scene": "res://tests/worker/Worker.tscn",
       "runtimes": [
         "node"
@@ -198,6 +212,14 @@
     {
       "path": "res://tests/esm/",
       "reason": "这批素材是给 Node 的模块解析准备的：无后缀说明符、裸名、故意抛错的模块、永远等不到的顶层 await。预载会照着清单挨个 import，把它们列进去就会把启动卡住或报出一堆故意的错"
+    },
+    {
+      "path": "res://tests/tscn-script/",
+      "reason": "验的是 Node 那套文件扩展名与脚本产物的对应关系（.mjs/.cjs/.cts 都要靠 Node 的加载器读），浏览器档没有 Node，这些断言在那边不成立"
+    },
+    {
+      "path": "res://tests/module-resolution/",
+      "reason": "讲的全是 Node 的模块解析：node_modules 向上查找、package.json 的 exports、协议根那份 package.json、require 的后缀探测表。浏览器档没有 Node 的加载器，这些断言在那边不成立"
     }
   ],
   "expectedErrors": [
