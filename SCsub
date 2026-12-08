@@ -564,15 +564,21 @@ def node_link_words(plan):
 
 
 def append_to_link_command(env, extra):
-    '''Put `extra` at the very end of the program link command.'''
-    linkcom = env["LINKCOM"]
+    '''Put `extra` at the very end of the link commands.
+
+    可执行文件走 LINKCOM，但 Android（和 visionOS）把引擎编成 .so，链接用的是
+    SHLINKCOM，两边都得补上，否则到链接那一步才发现在 v8 / node 的符号全找不到。'''
     tail = " ".join(extra)
-    if isinstance(linkcom, list):
-        linkcom = list(linkcom)
-        linkcom[-1] = f"{linkcom[-1]} {tail}"
-    else:
-        linkcom = f"{linkcom} {tail}"
-    env["LINKCOM"] = linkcom
+    for var in ("LINKCOM", "SHLINKCOM"):
+        linkcom = env.get(var)
+        if linkcom is None:
+            continue
+        if isinstance(linkcom, list):
+            linkcom = list(linkcom)
+            linkcom[-1] = f"{linkcom[-1]} {tail}"
+        else:
+            linkcom = f"{linkcom} {tail}"
+        env[var] = linkcom
 
 
 def apply_node_link(env, plan):
