@@ -210,18 +210,22 @@ def _objcopy_candidates():
 
 
 def _symbol_tools():
-    '''(objcopy, nm) 两个工具，找不到就返回 None。'''
+    '''(objcopy, nm, readelf) 三个工具，找不到就返回 None。'''
     for objcopy in _objcopy_candidates():
         if objcopy and os.path.isfile(objcopy) and os.access(objcopy, os.X_OK):
             directory = os.path.dirname(objcopy)
             base = os.path.basename(objcopy)
             nm = None
+            readelf = None
             if base.startswith("llvm"):
                 sibling = os.path.join(directory, base.replace("objcopy", "nm"))
                 nm = sibling if os.path.isfile(sibling) else shutil.which("llvm-nm")
+                sibling = os.path.join(directory, base.replace("objcopy", "readelf"))
+                readelf = sibling if os.path.isfile(sibling) else shutil.which("llvm-readelf")
             nm = nm or shutil.which("nm")
-            return (objcopy, nm)
-    return (None, None)
+            readelf = readelf or shutil.which("llvm-readelf")
+            return (objcopy, nm, readelf)
+    return (None, None, None)
 
 
 def _symbol_spelling(symbol):
@@ -231,27 +235,60 @@ def _symbol_spelling(symbol):
     return symbol
 
 
-def _archive_symbol_writes(nm, archive, symbols):
+def _readelf_defined_symbols(readelf, archive, want):
+    '''用 llvm-readelf 查这份归档定义了哪些符号。
+
+    它是 nm 读不动时的备用：归档里带着给 LTO 用的 LLVM bitcode，llvm-nm 会去解析它，
+    于是「目标文件由更新版 LLVM 生成」时整份归档都读不出来（Node 的 Rust 归档就是这样，
+    报错形如 Unknown attribute kind (105) (Producer: LLVM23... Reader: LLVM 21)）；
+    readelf 只读符号表，不碰 bitcode，所以读得动。只认苹果平台那种
+    `Symbol { Name: _x  Type: Undef }` 分块输出（Linux 上 nm 一定在，走不到这里）。'''
+    try:
+        listed = subprocess.run([readelf, "--syms", archive], capture_output=True, text=True)
+    except OSError:
+        return set()
+    if listed.returncode != 0 or "Symbol {" not in listed.stdout:
+        return set()
+    defined = set()
+    for block in listed.stdout.split("Symbol {")[1:]:
+        name = re.search(r"^[ \t]*Name: (\S+)", block, re.M)
+        kind = re.search(r"^[ \t]*Type: (.+)$", block, re.M)
+        if not name or not kind:
+            continue
+        symbol = name.group(1).split(" ")[0]
+        if symbol in want and "Undef" not in kind.group(1):
+            defined.add(symbol)
+    return defined
+
+
+def _archive_symbol_writes(nm, readelf, archive, symbols):
     '''在这份归档里真的是全局定义的符号（按目标文件里的写法返回）。
 
-    返回 None 表示查不了（没有 nm，或 nm 读不了这种格式），调用方应当不动这份归档。'''
-    if nm is None:
-        return None
-    try:
-        listed = subprocess.run([nm, "--defined-only", archive], check=True, capture_output=True, text=True).stdout
-    except Exception:
-        return None
+    返回 None 表示查不了（没有工具，或工具读不了这种格式），调用方应当不动这份归档。'''
     want = {_symbol_spelling(name): name for name in symbols}
+    if nm is not None:
+        try:
+            listing = subprocess.run([nm, "--defined-only", archive], capture_output=True, text=True)
+        except OSError:
+            listing = None
+        if listing is not None and listing.returncode == 0:
+            return sorted(_nm_defined_symbols(listing.stdout, want))
+    if readelf is None:
+        return None
+    return sorted(_readelf_defined_symbols(readelf, archive, want))
+
+
+def _nm_defined_symbols(listing, want):
+    '''`nm --defined-only` 输出里命中的符号名。未定义的行是 `类型 名字`，已定义的是 `地址 类型 名字`。'''
     defined = set()
-    for line in listed.splitlines():
+    for line in listing.splitlines():
         words = line.split()
         if not words:
             continue
-        # 已定义：`地址 类型 名字`；未定义：`类型 名字`
         name = words[-1]
         if name in want and len(words) >= 3 and words[-2] in ("T", "D", "B", "R", "V", "W", "t", "d", "b"):
             defined.add(name)
-    return sorted(defined)
+    return defined
 
 
 # 没工具时，哪些链接器还能继续（由调用方读这个标志加对应开关）
@@ -264,11 +301,11 @@ def apply_archive_fixup(lib_dir, root, archive_name, mode, symbols, rename = Non
     改不了就返回原文件，并把“链接器得当重复定义”记下来（只对有办法让链接器宽容的
     工具链生效），同时说明为什么改不了，以便下一步去装工具。'''
     src = os.path.join(lib_dir, archive_name)
-    objcopy, nm = _symbol_tools()
-    defined = _archive_symbol_writes(nm, src, symbols)
+    objcopy, nm, readelf = _symbol_tools()
+    defined = _archive_symbol_writes(nm, readelf, src, symbols)
 
     if defined is not None and not defined:
-        # 这份包里根本没这些定义（比如 macOS x86_64 的 Node 包只引用、不定义 rust_eh_personality）
+        # 这份包里根本没这些定义（比如有的 Node 包只引用、不定义 rust_eh_personality），不用改
         return src
 
     # 每种改法单独存一份：同一个包在不同平台可能要用不同的改法，缓存不能串
@@ -277,7 +314,7 @@ def apply_archive_fixup(lib_dir, root, archive_name, mode, symbols, rename = Non
 
     reason = ""
     if defined is None:
-        reason = f"no `nm` that can read '{archive_name}', so the symbols to rewrite cannot be found"
+        reason = f"no `nm`/`llvm-readelf` that can read '{archive_name}', so the symbols to rewrite cannot be found"
     elif objcopy is None:
         reason = f"no objcopy found to make {', '.join(symbols)} {mode}d"
     elif os.path.isfile(dst) and os.path.getmtime(dst) >= os.path.getmtime(src):
@@ -285,13 +322,15 @@ def apply_archive_fixup(lib_dir, root, archive_name, mode, symbols, rename = Non
     else:
         command = [objcopy]
         if mode == "rename":
+            renamed = []
             for old, new in sorted((rename or {}).items()):
                 command.append(f"--redefine-sym={_symbol_spelling(old)}={_symbol_spelling(new)}")
-            done_as = "renamed"
+                renamed.append(f"{old} -> {new}")
+            done_as = "renamed (" + ", ".join(renamed) + ")"
         else:
             for name in defined:
                 command.append(f"--{mode}-symbol={name}")
-            done_as = "made weak" if mode == "weaken" else "made file-local"
+            done_as = "weak" if mode == "weaken" else "file-local"
 
         # 整包改写：Rust 归档的成员名带编译哈希（std-<hash>.std.<hash>-cgu.0.rcgu.o），写不死
         tmp = dst + ".tmp"
@@ -300,7 +339,7 @@ def apply_archive_fixup(lib_dir, root, archive_name, mode, symbols, rename = Non
         try:
             subprocess.run(command, check=True, capture_output=True, text=True)
             shutil.move(tmp, dst)
-            print_info(f"node: rewrote '{archive_name}': {len(defined)} symbol(s) {done_as} for linking")
+            print_info(f"node: rewrote '{archive_name}' to be {done_as} for linking")
             return dst
         except Exception as e:
             if os.path.isfile(tmp):
