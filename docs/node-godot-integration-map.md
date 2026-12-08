@@ -399,8 +399,8 @@ GodotJS 自己不再养一套模块解析器。引擎只做两件事：把 `res:
 15. **Node 包的版本验收只有一条日志。**
     目前唯一现场证据是启动时的 `NODE_VERSION` 与 `Runtime: v8-...`
     （`impl/node/jsb_node.cpp:160`、`weaver/jsb_script_language.cpp:85`）。
-    `jsb_version.h:6`-`:8` 里的 GodotJS 版本号（1.4.5）与 `package.json:3` 一致，但它是手工维护的，
-    不能用来核对 Node/V8 层。
+    `jsb_version.h:6`-`:8` 里的 GodotJS 版本号与 `package.json:3` 一致（发版时两处一起改），但它只
+    到 GodotJS 自己这一层，不能用它核对 Node / V8 版次。
 16. **两处过时注释会误导人。**
     `docs/HANDOFF-WORKER-MESSAGE-RACE.md`（未纳入版本库）整篇描述已删除的自定义 Worker 实现
     （`_on_worker_message` 之类在代码里已不存在），文件里的行号与路径全部对不上；

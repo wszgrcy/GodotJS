@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 import urllib.request
 import zlib
@@ -98,8 +99,23 @@ node_platform_bases = [
 
 # link.txt 里被跳过的那几份库：Godot 自己也链了 zlib/zstd，同名符号会在链接时撞车。
 # 跳过前核对过：Node 需要的符号 Godot 那份全都提供了，所以跳掉不影响功能。
+# 这里写的是「名字主干」而不是文件名：同一份库在不同平台叫法不一样（Linux 是 libzlib.a，
+# Windows 是 zlib.lib），只认文件名的话 Windows 一份都跳不掉，链接期就会撞出重复定义。
 # 名单要改就用环境变量 GODOTJS_NODE_SKIP_LIBS（逗号或冒号分隔，写 none 就一份也不跳）。
-node_skip_libs_default = ["libzlib.a", "libzlib_data_chunk_simd.a", "libzlib_adler32_simd.a", "libzstd.a"]
+node_skip_lib_stems_default = ["zlib", "zlib_data_chunk_simd", "zlib_adler32_simd", "zstd"]
+node_archive_suffixes = (".a", ".lib", ".dylib", ".so")
+
+
+def node_lib_stem(archive_name):
+    '''把归档文件名削成名字主干：libzlib.a / zlib.lib 都得到 zlib，libffi.a / libffi.lib 都是 ffi。'''
+    name = os.path.basename(archive_name)
+    for suffix in node_archive_suffixes:
+        if name.endswith(suffix):
+            name = name[: -len(suffix)]
+            break
+    if name.startswith("lib"):
+        name = name[3:]
+    return name
 
 # config.gypi 里的 v8_* 开关 → 编译时要传给头文件的宏。宏名对不上头文件里的写法，
 # V8 的结构体布局就跟库里的不一样，出来的是看不见的错，所以这份表要跟 V8 保持一致。
@@ -117,16 +133,21 @@ node_v8_feature_macros = {
 }
 
 
-# 有些库得先加工一下才能链。表里写的是“哪个归档的哪个成员里，哪些全局符号要改成只对自家用”：
+# 有些库得先加工一下才能链。表里按名字主干认出归档，把指定的全局符号改掉：
 #
-# libffi 会把 dlmalloc 编进自己的 closures.o（默认的 dl 前缀），而 Godot 的 SDL 也用
-# dlmalloc，同样叫 dl*。两份同一个分配器进同一个二进制不会报错，但会搞坏堆：
-# 链接器只收第一个定义，后面的调用却可能进到另一份的内部状态里。把 libffi 那份改成局部
-# 符号，它就只能被自己那份用，两边各用各的，谁也不会误会对家的。（只针对报错的5 个符号，
-# 其余 dl* 本来就不是全局的。）
-node_archive_localizations = {
-    "libffi.a": {
-        "libffi.closures.o": [
+#   localize：只让这份库自己用。libffi 自带一份 dlmalloc，dl* 这几个全局符号进了同一个
+#            二进制就可能和 Godot 自己那份同名的对不上（两个分配器实例各写各的状态，堆会坏）。
+#   weaken：  改成弱定义。Node 的 Rust 代码带一份 rust_eh_personality，编辑器的无障碍库
+#            accesskit 也是 Rust 编的、也带一份，两份都是强定义就是链接期重复定义。改成弱
+#            定义后：有 accesskit 时输给它，没 accesskit（模板包）时自己仍然是唯一的那份。
+#
+# 只对“在这份归档里真的是定义”的符号动手。把一条未定义引用改成弱引用，链接是能过，运行时
+# 却可能去调一个空指针（macOS 的 Node 包就只引用、不定义 rust_eh_personality）。
+node_archive_fixups = [
+    {
+        "archive": "ffi",
+        "mode": "localize",
+        "symbols": [
             "dlbulk_free",
             "dlmalloc_footprint_limit",
             "dlmalloc_set_footprint_limit",
@@ -134,50 +155,151 @@ node_archive_localizations = {
             "dlrealloc_in_place",
         ],
     },
-}
+    {
+        "archive": "node_crates",
+        "mode": "weaken",
+        "symbols": ["rust_eh_personality"],
+    },
+]
+
+# 改符号需要 objcopy。不同平台可用的那份不一样：
+#   Linux   ：binutils 的 objcopy，只认本机架构的 ELF
+#   Android ：交叉编译，主机 objcopy 不认 aarch64 ELF，得用 NDK 自带的 llvm-objcopy
+#   macOS/iOS：系统没有 binutils；llvm-objcopy 能用，但不一定装了（Xcode 不带）
+#   Windows ：MSVC 没有可用的 objcopy，llvm-objcopy 也不支持 COFF 的符号改写
+# 找到的那份同时用来查“这个符号是不是真在这份归档里定义了”（llvm 家族用同目录的 llvm-nm）。
+def _objcopy_candidates():
+    candidates = []
+    pinned = os.environ.get("GODOTJS_OBJCOPY", "").strip()
+    if pinned:
+        candidates.append(pinned)
+
+    if jsb_platform == "android":
+        ndk = os.environ.get("ANDROID_NDK_ROOT", "")
+        ndk_host = {"linux": "linux-x86_64", "darwin": "darwin-x86_64", "win32": "windows-x86_64"}.get(sys.platform, "")
+        exe = ".exe" if sys.platform == "win32" else ""
+        if ndk and ndk_host:
+            candidates.append(os.path.join(ndk, "toolchains", "llvm", "prebuilt", ndk_host, "bin", "llvm-objcopy" + exe))
+
+    for name in ("llvm-objcopy", "objcopy", "gobjcopy"):
+        found = shutil.which(name)
+        if found:
+            candidates.append(found)
+
+    # macOS 上 brew 装的两套前缀（Intel / Apple 芯片），以及 Xcode 自带 toolchain
+    candidates += [
+        "/opt/homebrew/opt/llvm/bin/llvm-objcopy",
+        "/usr/local/opt/llvm/bin/llvm-objcopy",
+    ]
+    if jsb_platform in ("macos", "ios"):
+        try:
+            located = subprocess.run(
+                ["xcrun", "--find", "llvm-objcopy"], capture_output=True, text=True
+            ).stdout.strip()
+            if located:
+                candidates.append(located)
+        except OSError:
+            pass
+    return candidates
 
 
-def localize_archive_symbols(lib_dir, out_dir, archive_name, member_symbols):
-    '''Rebuild one archive with the listed global symbols turned into local ones.'''
-    import tempfile
+def _symbol_tools():
+    '''(objcopy, nm) 两个工具，找不到就返回 None。'''
+    for objcopy in _objcopy_candidates():
+        if objcopy and os.path.isfile(objcopy) and os.access(objcopy, os.X_OK):
+            directory = os.path.dirname(objcopy)
+            base = os.path.basename(objcopy)
+            nm = None
+            if base.startswith("llvm"):
+                sibling = os.path.join(directory, base.replace("objcopy", "nm"))
+                nm = sibling if os.path.isfile(sibling) else shutil.which("llvm-nm")
+            nm = nm or shutil.which("nm")
+            return (objcopy, nm)
+    return (None, None)
 
-    src = os.path.join(lib_dir, archive_name)
-    dst = os.path.join(out_dir, archive_name)
 
-    if os.path.isfile(dst) and os.path.getmtime(dst) >= os.path.getmtime(src):
-        return dst
+def _symbol_spelling(symbol):
+    '''苹果平台的 C 符号在目标文件里带一个下划线前缀。'''
+    if jsb_platform in ("macos", "ios", "visionos"):
+        return "_" + symbol
+    return symbol
 
-    ar = shutil.which("ar")
-    objcopy = shutil.which("objcopy")
-    check(
-        ar and objcopy,
-        f"Building with Node needs `ar` and `objcopy` (binutils) to patch '{archive_name}'. Install binutils or remove the archive from link.txt.",
-    )
 
-    work = tempfile.mkdtemp(prefix="jsb-node-")
+def _archive_symbol_writes(nm, archive, symbols):
+    '''在这份归档里真的是全局定义的符号（按目标文件里的写法返回）。
+
+    返回 None 表示查不了（没有 nm，或 nm 读不了这种格式），调用方应当不动这份归档。'''
+    if nm is None:
+        return None
     try:
-        members = subprocess.run([ar, "t", src], check=True, capture_output=True, text=True).stdout.split()
-        subprocess.run([ar, "x", "--output=" + work, src], check=True)
+        listed = subprocess.run([nm, "--defined-only", archive], check=True, capture_output=True, text=True).stdout
+    except Exception:
+        return None
+    want = {_symbol_spelling(name): name for name in symbols}
+    defined = set()
+    for line in listed.splitlines():
+        words = line.split()
+        if not words:
+            continue
+        # 已定义：`地址 类型 名字`；未定义：`类型 名字`
+        name = words[-1]
+        if name in want and len(words) >= 3 and words[-2] in ("T", "D", "B", "R", "V", "W", "t", "d", "b"):
+            defined.add(name)
+    return sorted(defined)
 
-        for member, symbols in member_symbols.items():
-            member_path = os.path.join(work, member)
-            check(os.path.isfile(member_path), f"'{member}' is not in '{src}', so the symbol fix-up in SCsub is out of date.")
-            command = [objcopy]
-            for symbol in symbols:
-                command.append("--localize-symbol=" + symbol)
-            command.append(member_path)
-            subprocess.run(command, check=True)
 
-        os.makedirs(out_dir, exist_ok=True)
-        # rcD: 重建归档，并且把成员里记录的时间/归属归零，同一份包重复构建出来的是同一个文件
+# 没工具时，哪些链接器还能继续（由调用方读这个标志加对应开关）
+node_link_state = {"tolerate_duplicates": False}
+
+
+def apply_archive_fixup(lib_dir, root, archive_name, mode, symbols):
+    '''把一份归档里那些会撞名的全局符号改掉，返回该用的归档路径。
+
+    改不了就返回原文件，并把“链接器得当重复定义”记下来（只对有办法让链接器宽容的
+    工具链生效），同时说明为什么改不了，以便下一步去装工具。'''
+    src = os.path.join(lib_dir, archive_name)
+    objcopy, nm = _symbol_tools()
+    defined = _archive_symbol_writes(nm, src, symbols)
+
+    if defined is not None and not defined:
+        # 这份包里根本没这些定义（比如 macOS 的 Node 包只引用、不定义 rust_eh_personality）
+        return src
+
+    reason = ""
+    if defined is None:
+        reason = f"no `nm` that can read '{archive_name}', so the symbols to rewrite cannot be found"
+    elif objcopy is None:
+        reason = f"no objcopy found to make {', '.join(symbols)} {mode}d"
+    else:
+        dst = os.path.join(root, ".fixed", node_platform_base, archive_name)
+        if os.path.isfile(dst) and os.path.getmtime(dst) >= os.path.getmtime(src):
+            return dst
+        # 整包改写：Rust 归档的成员名带编译哈希（std-<hash>.std.<hash>-cgu.0.rcgu.o），写不死
+        command = [objcopy]
+        for name in defined:
+            command.append(f"--{mode}-symbol={name}")
         tmp = dst + ".tmp"
-        subprocess.run([ar, "rcD", tmp] + members, check=True, cwd=work)
-        shutil.move(tmp, dst)
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        command += [src, tmp]
+        try:
+            subprocess.run(command, check=True, capture_output=True, text=True)
+            shutil.move(tmp, dst)
+            done_as = "made weak" if mode == "weaken" else "made file-local"
+            print_info(f"node: rewrote '{archive_name}': {len(defined)} symbol(s) {done_as} for linking")
+            return dst
+        except Exception as e:
+            if os.path.isfile(tmp):
+                os.remove(tmp)
+            reason = f"{os.path.basename(objcopy)} failed: {(getattr(e, 'stderr', '') or str(e)).strip()}"
 
-    print_info(f"node: rebuilt '{archive_name}' with private copies of {sum(len(v) for v in member_symbols.values())} symbol(s) that Godot also defines")
-    return dst
+    print_warning(f"node: '{archive_name}' is linked unpatched: {reason}.")
+    if env.msvc:
+        # MSVC 没机会改 COFF 符号，那就让链接器自己处理：同名符号取第一个定义，后面的降为警告。
+        node_link_state["tolerate_duplicates"] = True
+        print_warning("node: the MSVC link is told to keep the first definition of each name (/FORCE:MULTIPLE).")
+    else:
+        print_warning("node: the link may stop with duplicate symbols; install LLVM or set GODOTJS_OBJCOPY=/path/to/llvm-objcopy.")
+    return src
 
 
 def find_node_bundle():
@@ -221,9 +343,9 @@ def read_node_bundle(root, lib_dir):
     if override.lower() == "none":
         skip = []
     elif override:
-        skip = [name.strip() for name in override.replace(":", ",").split(",") if name.strip()]
+        skip = [node_lib_stem(name.strip()) for name in override.replace(":", ",").split(",") if name.strip()]
     else:
-        skip = list(node_skip_libs_default)
+        skip = list(node_skip_lib_stems_default)
 
     missing = []
     skipped = []
@@ -238,7 +360,8 @@ def read_node_bundle(root, lib_dir):
             kind = words[0]
             if kind in ("whole", "plain"):
                 name = words[1]
-                if name in skip:
+                stem = node_lib_stem(name)
+                if stem in skip:
                     if os.path.isfile(os.path.join(lib_dir, name)):
                         skipped.append(name)
                     continue
@@ -249,13 +372,12 @@ def read_node_bundle(root, lib_dir):
                     missing.append(name)
                     continue
                 seen.add(name)
-                plan[kind].append(path)
 
-                fixup = node_archive_localizations.get(name)
-                if fixup:
-                    # 加工后的归档放在包目录下的 .fixed/，不污染原包
-                    out_dir = os.path.join(root, ".fixed", node_platform_base)
-                    plan[kind][-1] = localize_archive_symbols(lib_dir, out_dir, name, fixup)
+                for fixup in node_archive_fixups:
+                    if fixup["archive"] == stem:
+                        # 加工后的归档放在包目录下的 .fixed/，不污染原包
+                        path = apply_archive_fixup(lib_dir, root, name, fixup["mode"], fixup["symbols"])
+                plan[kind].append(path)
             elif kind == "system":
                 plan["system"].extend(words[1:])
             elif kind == "define":
@@ -416,31 +538,29 @@ else:
     node_link_plan = read_node_bundle(node_bundle[0], node_bundle[1])
 
 
-def node_link_flags(plan):
-    '''Build the linker words for a Node bundle.
+def node_link_words(plan):
+    '''把 Node 包里的归档整理成两组链接输入。(flags, libs)
 
-    These have to land after Godot's own objects (Node's archives refer to Godot's zlib etc.),
-    so they go onto the link command line instead of LIBS, where the ordering would be wrong.'''
+    flags 是“怎么链”的开关（整包收录 / 系统库开关），libs 是归档文件本身。
+    两者在非 MSVC 下合并后拼到命令行末尾；MSVC 下分开交给 LINKFLAGS 和 LIBS。'''
     flags = []
-    whole = plan["whole"]
+    libs = []
 
     if env.msvc:
-        for path in whole:
-            flags.append(f"/WHOLEARCHIVE:{path}")
-        flags.extend(plan["plain"])
+        # /WHOLEARCHIVE:<lib> 只负责“这份库全收”，库文件本身还是要出现在输入里
+        flags.extend(f"/WHOLEARCHIVE:{path}" for path in plan["whole"])
+        libs = list(plan["whole"]) + list(plan["plain"])
     elif jsb_platform == "macos":
-        for path in whole:
-            flags.append(f"-Wl,-force_load,{path}")
-        flags.extend(plan["plain"])
+        flags.extend(f"-Wl,-force_load,{path}" for path in plan["whole"])
+        libs = list(plan["plain"])
     else:
-        if whole:
+        if plan["whole"]:
             flags.append("-Wl,--whole-archive")
-            flags.extend(whole)
+            flags.extend(plan["whole"])
             flags.append("-Wl,--no-whole-archive")
-        flags.extend(plan["plain"])
+        libs = list(plan["plain"])
 
-    flags.extend(plan["system"])
-    return flags
+    return (flags, libs + plan["system"])
 
 
 def append_to_link_command(env, extra):
@@ -453,6 +573,29 @@ def append_to_link_command(env, extra):
     else:
         linkcom = f"{linkcom} {tail}"
     env["LINKCOM"] = linkcom
+
+
+def apply_node_link(env, plan):
+    '''Tell the linker about the Node archives.
+
+    Node 的库要排在 Godot 自己的目标文件后面（Node 反过来引用 Godot 链的 zlib），
+    非 MSVC 下直接拼到链接命令行末尾。MSVC 不能这么作：它的 LINKCOM 是 SCons mslink
+    工具拼好的一组 Action，拼上去的尾巴会被吐掉，结果是链接行上根本没有 Node 的库，
+    一屏 unresolved external（v8::api_internal::DisposeGlobal 之类）。那里只能走
+    SCons 自己的入口：开关进 LINKFLAGS，库文件进 LIBS（File() 包一层，免得 SCons
+    再给路径加 .lib 后缀）。'''
+    flags, libs = node_link_words(plan)
+
+    if env.msvc:
+        env.Append(LINKFLAGS=flags)
+        if node_link_state["tolerate_duplicates"]:
+            # 本机上没有能改 COFF 符号的工具（llvm-objcopy 不支持 COFF），重复定义只能
+            # 让链接器自己处理：同名符号取第一个定义，后面的降成警告。
+            env.Append(LINKFLAGS=["/FORCE:MULTIPLE"])
+        env.Append(LIBS=[File(path) if str(path).lower().endswith((".lib", ".a")) else path for path in libs])
+        return
+
+    append_to_link_command(env, flags + libs)
 
 
 # def read_macro_value(name: str, def_val = None):
@@ -756,7 +899,8 @@ if node_link_plan is not None:
 
     # 链接：Node 的库要排在 Godot 自己的目标文件后面（Node 反过来引用 Godot 链的 zlib），
     # LIBS 会被排到前面去，所以这里直接拼到链接命令行末尾。
-    append_to_link_command(env, node_link_flags(node_link_plan))
+    # MSVC 下拼链接命令行不管用（库得走 LIBS），分流在 apply_node_link。
+    apply_node_link(env, node_link_plan)
 
 if is_defined("JSB_WITH_WEB"):
     check(os.path.exists("impl/web/js"), "impl/web/js (GodotJS web bridge) has not been built")

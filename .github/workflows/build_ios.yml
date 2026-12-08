@@ -65,6 +65,24 @@ jobs:
       - name: Setup Python and SCons
         uses: ./.github/actions/godot-deps
 
+      # 链接前要改 Node 静态库里的几个全局符号（见 SCsub 的 node_archive_fixups），iOS 所在的
+      # macOS 机器没有 binutils，改符号用的 llvm-objcopy 得确认有（brew 的 llvm 不开到 PATH 上）。
+      - name: Install llvm-objcopy
+        shell: bash
+        run: |
+          set -e
+          if command -v llvm-objcopy >/dev/null 2>&1; then
+            exit 0
+          fi
+          for dir in /opt/homebrew/opt/llvm/bin /usr/local/opt/llvm/bin; do
+            if [ -x "$dir/llvm-objcopy" ]; then
+              echo "$dir" >> "$GITHUB_PATH"
+              exit 0
+            fi
+          done
+          brew install llvm
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+
       - name: Compilation
         uses: ./.github/actions/godot-build
         with:
