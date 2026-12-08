@@ -140,9 +140,14 @@ node_v8_feature_macros = {
 #   weaken：  改成弱定义。Node 的 Rust 代码带一份 rust_eh_personality，编辑器的无障碍库
 #            accesskit 也是 Rust 编的、也带一份，两份都是强定义就是链接期重复定义。改成弱
 #            定义后：有 accesskit 时输给它，没 accesskit（模板包）时自己仍然是唯一的那份。
+#   rename：  换个名字。苹果平台的 objcopy 改不出弱定义（llvm-objcopy 对 Mach-O 的
+#            --weaken-symbol 会静默什么都不做），只能把定义改名。改名会连带这份归档里
+#            对这个符号的引用一起改掉，而 Node 的包里只有一档归档提到这个符号，包外不受影响。
 #
 # 只对“在这份归档里真的是定义”的符号动手。把一条未定义引用改成弱引用，链接是能过，运行时
-# 却可能去调一个空指针（macOS 的 Node 包就只引用、不定义 rust_eh_personality）。
+# 却可能去调一个空指针（macOS x86_64 的 Node 包就只引用、不定义 rust_eh_personality）。
+apple_platforms = ("macos", "ios", "visionos")
+
 node_archive_fixups = [
     {
         "archive": "ffi",
@@ -157,8 +162,9 @@ node_archive_fixups = [
     },
     {
         "archive": "node_crates",
-        "mode": "weaken",
+        "mode": "rename" if jsb_platform in apple_platforms else "weaken",
         "symbols": ["rust_eh_personality"],
+        "rename": {"rust_eh_personality": "jsb_node_rust_eh_personality"},
     },
 ]
 
@@ -252,7 +258,7 @@ def _archive_symbol_writes(nm, archive, symbols):
 node_link_state = {"tolerate_duplicates": False}
 
 
-def apply_archive_fixup(lib_dir, root, archive_name, mode, symbols):
+def apply_archive_fixup(lib_dir, root, archive_name, mode, symbols, rename = None):
     '''把一份归档里那些会撞名的全局符号改掉，返回该用的归档路径。
 
     改不了就返回原文件，并把“链接器得当重复定义”记下来（只对有办法让链接器宽容的
@@ -262,29 +268,38 @@ def apply_archive_fixup(lib_dir, root, archive_name, mode, symbols):
     defined = _archive_symbol_writes(nm, src, symbols)
 
     if defined is not None and not defined:
-        # 这份包里根本没这些定义（比如 macOS 的 Node 包只引用、不定义 rust_eh_personality）
+        # 这份包里根本没这些定义（比如 macOS x86_64 的 Node 包只引用、不定义 rust_eh_personality）
         return src
+
+    # 每种改法单独存一份：同一个包在不同平台可能要用不同的改法，缓存不能串
+    out_dir = os.path.join(root, ".fixed", f"{node_platform_base}-{mode}")
+    dst = os.path.join(out_dir, archive_name)
 
     reason = ""
     if defined is None:
         reason = f"no `nm` that can read '{archive_name}', so the symbols to rewrite cannot be found"
     elif objcopy is None:
         reason = f"no objcopy found to make {', '.join(symbols)} {mode}d"
+    elif os.path.isfile(dst) and os.path.getmtime(dst) >= os.path.getmtime(src):
+        return dst
     else:
-        dst = os.path.join(root, ".fixed", node_platform_base, archive_name)
-        if os.path.isfile(dst) and os.path.getmtime(dst) >= os.path.getmtime(src):
-            return dst
-        # 整包改写：Rust 归档的成员名带编译哈希（std-<hash>.std.<hash>-cgu.0.rcgu.o），写不死
         command = [objcopy]
-        for name in defined:
-            command.append(f"--{mode}-symbol={name}")
+        if mode == "rename":
+            for old, new in sorted((rename or {}).items()):
+                command.append(f"--redefine-sym={_symbol_spelling(old)}={_symbol_spelling(new)}")
+            done_as = "renamed"
+        else:
+            for name in defined:
+                command.append(f"--{mode}-symbol={name}")
+            done_as = "made weak" if mode == "weaken" else "made file-local"
+
+        # 整包改写：Rust 归档的成员名带编译哈希（std-<hash>.std.<hash>-cgu.0.rcgu.o），写不死
         tmp = dst + ".tmp"
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        os.makedirs(out_dir, exist_ok=True)
         command += [src, tmp]
         try:
             subprocess.run(command, check=True, capture_output=True, text=True)
             shutil.move(tmp, dst)
-            done_as = "made weak" if mode == "weaken" else "made file-local"
             print_info(f"node: rewrote '{archive_name}': {len(defined)} symbol(s) {done_as} for linking")
             return dst
         except Exception as e:
@@ -376,7 +391,9 @@ def read_node_bundle(root, lib_dir):
                 for fixup in node_archive_fixups:
                     if fixup["archive"] == stem:
                         # 加工后的归档放在包目录下的 .fixed/，不污染原包
-                        path = apply_archive_fixup(lib_dir, root, name, fixup["mode"], fixup["symbols"])
+                        path = apply_archive_fixup(
+                            lib_dir, root, name, fixup["mode"], fixup["symbols"], fixup.get("rename")
+                        )
                 plan[kind].append(path)
             elif kind == "system":
                 plan["system"].extend(words[1:])
@@ -549,8 +566,14 @@ def node_link_words(plan):
     if env.msvc:
         # /WHOLEARCHIVE:<lib> 只负责“这份库全收”，库文件本身还是要出现在输入里
         flags.extend(f"/WHOLEARCHIVE:{path}" for path in plan["whole"])
+        # 系统库（AdvAPI32.lib 这类）是链接器从 SDK 目录自己找的，不在工程目录里。
+        # 它们不能迳 LIBS：SCons 会把带 .lib 后缀的条目当成工程里的文件去查，查不到
+        # 就报“隐式依赖 AdvAPI32.lib 找不到”而根本不开始链接。
+        flags.extend(plan["system"])
         libs = list(plan["whole"]) + list(plan["plain"])
-    elif jsb_platform == "macos":
+        return (flags, libs)
+
+    if jsb_platform == "macos":
         flags.extend(f"-Wl,-force_load,{path}" for path in plan["whole"])
         libs = list(plan["plain"])
     else:
@@ -598,7 +621,8 @@ def apply_node_link(env, plan):
             # 本机上没有能改 COFF 符号的工具（llvm-objcopy 不支持 COFF），重复定义只能
             # 让链接器自己处理：同名符号取第一个定义，后面的降成警告。
             env.Append(LINKFLAGS=["/FORCE:MULTIPLE"])
-        env.Append(LIBS=[File(path) if str(path).lower().endswith((".lib", ".a")) else path for path in libs])
+        # 库文件用 File() 包一层：SCons 就不会再给路径补 .lib 后缀，还能跟踪库变化
+        env.Append(LIBS=[File(path) for path in libs])
         return
 
     append_to_link_command(env, flags + libs)
