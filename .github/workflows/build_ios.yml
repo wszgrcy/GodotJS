@@ -34,6 +34,8 @@ jobs:
     name: iOS (${{ matrix.target }}, ${{ matrix.engine }})
     strategy:
       fail-fast: false
+      # 跟 build_macos.yml 同样理由：apple runner 排不到机器，一次只排一个才吃得下零散的空闲机器。
+      max-parallel: 1
       matrix:
         engine: [ node ]
         target: ${{ inputs.release && fromJSON('["template_release","template_debug"]') || fromJSON('["template_debug"]') }}

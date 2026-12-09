@@ -33,6 +33,10 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
+      # apple 的 runner 这段时间长期排不到机器（排队十几分钟后被 GitHub 取消，
+      # 提示是 "The job was not acquired by Runner of type hosted even after multiple attempts"）。
+      # 3 个任务一起排队时基本一个都拿不到；改成一次只排一个，排到一台再排下一台。
+      max-parallel: 1
       matrix:
         engine: [node]
         target: ${{ inputs.release && fromJSON('["editor","template_release","template_debug"]') || fromJSON('["editor"]') }}
