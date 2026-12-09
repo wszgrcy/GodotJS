@@ -99,9 +99,11 @@ jobs:
           file: accesskit-c-0.17.0.zip
           target: accesskit-c-0.17.0/accesskit_c.zip
 
+      # Windows runner 镜像里不保证有 unzip（现有镜像就换了，报
+      # "The term 'unzip' is not recognized"），Expand-Archive 是 PowerShell 自带的，跟 ANGLE 那步用同一个写法。
       - name: Extract pre-built AccessKit v17 [4.5]
         if: inputs.version_mm == '4.5'
-        run: unzip -o accesskit-c-0.17.0/accesskit_c.zip
+        run: Expand-Archive -Force accesskit-c-0.17.0/accesskit_c.zip ${{ github.workspace }}/
 
       - name: Download pre-built AccessKit v18 [4.6]
         if: inputs.version_mm == '4.6'
@@ -114,7 +116,7 @@ jobs:
 
       - name: Extract pre-built AccessKit v18 [4.6]
         if: inputs.version_mm == '4.6'
-        run: unzip -o accesskit-c-0.18.0/accesskit_c.zip
+        run: Expand-Archive -Force accesskit-c-0.18.0/accesskit_c.zip ${{ github.workspace }}/
 
       - name: Download pre-built AccessKit 0.22.3 [4.7]
         if: inputs.version_mm == '4.7'
@@ -127,7 +129,7 @@ jobs:
 
       - name: Extract pre-built AccessKit 0.22.3 [4.7]
         if: inputs.version_mm == '4.7'
-        run: unzip -o accesskit_c.zip
+        run: Expand-Archive -Force accesskit_c.zip ${{ github.workspace }}/
 
       # 测试构建：带 tests=yes，C++ 单测就编在这个 editor 里，靠 `--test` 跑。
       # 不管是不是发版，这一步都一样，缓存只认这一种参数。
