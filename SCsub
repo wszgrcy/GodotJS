@@ -155,24 +155,22 @@ node_archive_fixups = [
             "dlrealloc_in_place",
         ],
     },
+    {
+        "archive": "node_crates",
+        "mode": "weaken",
+        "symbols": ["rust_eh_personality"],
+    },
 ]
 
-# Node 的 Rust 运行时带一份 rust_eh_personality（异常展开用的函数），accesskit 也是 Rust
-# 编的、也带一份，两边都要往同一个二进制里放这个符号。
+# rust_eh_personality 是异常展开用的函数，Node 的 Rust 运行时带一份，accesskit 也是 Rust
+# 编的、也带一份，两份定义进同一个二进制就会撞名。只能是改弱定义这一种做法（弱定义与强定义
+# 可以共存，ld 取强定义那份），另外两种试过都不行：
+#   不动它：ld: duplicate symbol '_rust_eh_personality'
+#   改名字：ld: Too many personality routines for compact unwind to encode
+#           （同名的定义 ld 当一种 routine，改名就当两种，加上 C++ 和 Objective-C 的各一种就超上限）
 #
-# Linux / Android：两份都是强定义，链接期就是重复定义，所以把 Node 那份改成弱定义：
-# 有 accesskit 时输给它，模板包里没有 accesskit 时自己仍是唯一那份。
-#
-# 苹果平台不去动它：Mach-O 的 compact unwind 只愿意编码有限几种 personality routine，
-# 同名的两份定义 ld 自己就并成一种；一改名字 ld 就当它们是两种不同的 routine，再加上
-# C++ 和 Objective-C 的各一种就超了上限，链接直接报错：
-#   ld: Too many personality routines for compact unwind to encode.
-# 苹果平台的 objcopy 本来也改不出弱定义（--weaken-symbol 对 Mach-O 静默无效），
-# 所以这里什么都不做才对。
-if jsb_platform not in apple_platforms:
-    node_archive_fixups.append(
-        {"archive": "node_crates", "mode": "weaken", "symbols": ["rust_eh_personality"]}
-    )
+# Mach-O 这边 --weaken-symbol 确实有效（不是静默空操作）：改完后那份定义的 n_type 多了
+# WeakDef (0x80)，用 llvm-readelf --syms 能看到。
 
 # 改符号需要 objcopy。不同平台可用的那份不一样：
 #   Linux   ：binutils 的 objcopy，只认本机架构的 ELF
@@ -236,7 +234,7 @@ def _symbol_tools():
 
 def _symbol_spelling(symbol):
     '''苹果平台的 C 符号在目标文件里带一个下划线前缀。'''
-    if jsb_platform in ("macos", "ios", "visionos"):
+    if jsb_platform in apple_platforms:
         return "_" + symbol
     return symbol
 
