@@ -69,23 +69,25 @@ jobs:
         uses: ./.github/actions/godot-deps
 
       # 链接前要改 Node 静态库里的几个全局符号（见 SCsub 的 node_archive_fixups），macOS
-      # 没有 binutils，改符号用的 llvm-objcopy 得确认有。brew 的 llvm 不开到 PATH 上（keg-only），
-      # 所以先查已装好的路径，都没有再装。
+      # 没有 binutils，得确认 llvm-objcopy 在。
+      # 只给 SCsub 传工具本身的路径（GODOTJS_OBJCOPY），不能把 brew 的 llvm/bin 加到 PATH 上：
+      # 那里而带 clang / clang++，一旦排在 /usr/bin 前面，Godot 的 is_apple_clang() 就判错了，
+      # 会改成传 `-s`（Apple 链接器不吃这套），链 arm64 时 98 个 _objc_msgSendClass$... 全报未定义。
       - name: Install llvm-objcopy
         shell: bash
         run: |
           set -e
-          if command -v llvm-objcopy >/dev/null 2>&1; then
-            exit 0
-          fi
           for dir in /opt/homebrew/opt/llvm/bin /usr/local/opt/llvm/bin; do
             if [ -x "$dir/llvm-objcopy" ]; then
-              echo "$dir" >> "$GITHUB_PATH"
+              echo "GODOTJS_OBJCOPY=$dir/llvm-objcopy" >> "$GITHUB_ENV"
               exit 0
             fi
           done
+          if command -v llvm-objcopy >/dev/null 2>&1; then
+            exit 0
+          fi
           brew install llvm
-          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          echo "GODOTJS_OBJCOPY=$(brew --prefix llvm)/bin/llvm-objcopy" >> "$GITHUB_ENV"
 
       - name: Download pre-built AccessKit v17 [4.5]
         if: inputs.version_mm == '4.5'
