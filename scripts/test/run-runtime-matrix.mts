@@ -88,6 +88,8 @@ function godotBinDirOrNull(): string | null {
 }
 const testSentinel: string = "GODOTJS_TEST_PROJECT_COMPLETED";
 const testFailureSentinelPrefix: string = "GODOTJS_TEST_PROJECT_FAILED:";
+// 浏览器刚起来时第一条 CDP 请求的等待上限（毫秒）
+const browserHandshakeTimeoutMs: number = 60000;
 const hostFailurePatterns: RegExp[] = [
     /\[jsb]\[Error]\s+exception thrown in function:/i,
     /^Uncaught\s+Error:/im,
@@ -1363,7 +1365,12 @@ class CdpPipeClient {
         };
     }
 
-    async send(method: string, params: Record<string, any> = {}, sessionId?: string): Promise<Record<string, any>> {
+    async send(
+        method: string,
+        params: Record<string, any> = {},
+        sessionId?: string,
+        timeoutMs?: number,
+    ): Promise<Record<string, any>> {
         if (this.closed) {
             throw this.closeError ?? new Error(`cdp connection is closed (method: ${method})`);
         }
@@ -1379,7 +1386,7 @@ class CdpPipeClient {
             const timeout = setTimeout(() => {
                 this.pending.delete(id);
                 reject(new Error(`cdp request timed out for method: ${method}`));
-            }, this.requestTimeoutMs);
+            }, timeoutMs ?? this.requestTimeoutMs);
 
             this.pending.set(id, { resolve, reject, timeout, method });
 
@@ -1879,12 +1886,20 @@ async function runWebProject(label: string, exportBinaryPath: string, templatePa
 
             (async () => {
                 try {
-                    await cdp.send("Browser.getVersion");
-                    await cdp.send("Target.setAutoAttach", {
-                        autoAttach: true,
-                        waitForDebuggerOnStart: false,
-                        flatten: true,
-                    });
+                    // 头一条请求给的时间比别人宽：CI 那种共共享跑器上 Chrome 冷启动就要十几秒，
+                    // 用 15 秒的统一预算会报“failed to initialize browser debugger pipe”，
+                    // 报出来的是机器慢，不是引擎或者脚本有问题。
+                    await cdp.send("Browser.getVersion", {}, undefined, browserHandshakeTimeoutMs);
+                    await cdp.send(
+                        "Target.setAutoAttach",
+                        {
+                            autoAttach: true,
+                            waitForDebuggerOnStart: false,
+                            flatten: true,
+                        },
+                        undefined,
+                        browserHandshakeTimeoutMs,
+                    );
 
                     const created = await cdp.send("Target.createTarget", { url: targetUrl });
                     const targetId = created.targetId;
