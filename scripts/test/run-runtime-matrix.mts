@@ -62,8 +62,29 @@ function godotRoot(): string {
     return godotRootCache;
 }
 
+/**
+ * 不报错的版次：没引擎树就返回 null。
+ *
+ * 找“手头哪个二进制能用”这类候选扫描，找不到引擎树只能算少一个来源；CI 只下载构建产物
+ * 跑测时就没有引擎源码，拿它当必须存在的东西会把已经备好的产物一起否掉。
+ * 真需要现场编引擎的那几处仍然用 godotRoot()，让它照原样报错。
+ */
+function godotRootOrNull(): string | null {
+    try {
+        return godotRoot();
+    } catch {
+        return null;
+    }
+}
+
 function godotBinDir(): string {
-    return join(godotRoot(), "bin");
+    const root = godotRoot();
+    return join(root, "bin");
+}
+
+function godotBinDirOrNull(): string | null {
+    const root = godotRootOrNull();
+    return root === null ? null : join(root, "bin");
 }
 const testSentinel: string = "GODOTJS_TEST_PROJECT_COMPLETED";
 const testFailureSentinelPrefix: string = "GODOTJS_TEST_PROJECT_FAILED:";
@@ -334,9 +355,9 @@ function startEngineInstance(label: string, command: string, args: string[], opt
 }
 
 function listBinFiles() {
-    const binDir = godotBinDir();
+    const binDir = godotBinDirOrNull();
 
-    if (!existsSync(binDir)) {
+    if (binDir === null || !existsSync(binDir)) {
         return [];
     }
 
@@ -408,9 +429,10 @@ function resolveExportBinary(hostBinaryPath: string | null): string {
 
     if (process.env.GODOT) {
         const sibling = findNewestFile(hostBinaryPredicate);
+        const siblingDir = godotBinDirOrNull();
 
-        if (sibling) {
-            candidates.push({ path: sibling, why: `the editor build next to GODOT (${godotBinDir()})` });
+        if (sibling && siblingDir !== null) {
+            candidates.push({ path: sibling, why: `the editor build next to GODOT (${siblingDir})` });
         }
     }
 
@@ -604,6 +626,7 @@ function assertWebTemplateFresh(templatePath: string): void {
     }
 
     const whereToBuild = engineRoot !== null ? `在引擎源码树 ${engineRoot} 下跑` : "在引擎源码树下跑";
+    const templateLandsIn = godotBinDirOrNull() ?? "<引擎产物目录 bin>";
 
     throw new Error(
         `web 模板过期，不能拿它跑浏览器档：\n` +
@@ -611,7 +634,7 @@ function assertWebTemplateFresh(templatePath: string): void {
         `  源码  ${newest.file}，改动时间 ${formatMtime(newest.mtimeMs)}，比模板新\n` +
         `拿旧 wasm 跑新断言，测的是上一版引擎，报出来的问题当不得真。重编一份（下面这条参数与矩阵 build web 那一步同源）：\n` +
         `  ${whereToBuild}：${emsdkSetupHint()}scons ${webTemplateSconsArgs().join(" ")}\n` +
-        `编完的模板在 ${join(godotBinDir(), expectedWebTemplateNameForRuntime("browser"))}；` +
+        `编完的模板在 ${join(templateLandsIn, expectedWebTemplateNameForRuntime("browser"))}；` +
         `去掉 --skip-builds 重跑矩阵会自己编并拷到 tests/bin，也可以拿 GODOTJS_WEB_TEMPLATE 指向一份已经编好的新模板（它同样要过这条核对）。`,
     );
 }
@@ -2003,12 +2026,15 @@ function buildWebRuntime(runtimeName: string) {
         return prebuilt;
     }
 
-    const expectedTemplatePath = join(godotBinDir(), expectedWebTemplateNameForRuntime(runtimeName));
+    const binDir = godotBinDirOrNull();
+    const expectedTemplatePath = binDir === null ? null : join(binDir, expectedWebTemplateNameForRuntime(runtimeName));
 
     if (skipBuilds) {
         // 引擎产物目录与 tests/bin 可能各有一份（CI 只往 tests/bin 放，本地两边都有）。
         // 拿错旧的那份时，测的就不是手头这份代码了，所以挑新的一份用，并且把用了哪份说出来。
-        const candidates = [expectedTemplatePath, join(testsBinDir, targetName)].filter((path) => existsSync(path));
+        const candidates = [expectedTemplatePath, join(testsBinDir, targetName)].filter(
+            (path): path is string => path !== null && existsSync(path),
+        );
 
         if (candidates.length === 0) {
             throw new Error(`failed to locate copied ${runtimeName} web template`);
@@ -2030,11 +2056,13 @@ function buildWebRuntime(runtimeName: string) {
 
     runCommand(`build web ${runtimeName}`, "scons", args, { cwd: godotRoot() });
 
-    if (!existsSync(expectedTemplatePath)) {
-        throw new Error(`build web ${runtimeName}: expected web template not found: ${expectedTemplatePath}`);
+    const builtTemplatePath = join(godotBinDir(), expectedWebTemplateNameForRuntime(runtimeName));
+
+    if (!existsSync(builtTemplatePath)) {
+        throw new Error(`build web ${runtimeName}: expected web template not found: ${builtTemplatePath}`);
     }
 
-    return copyArtifact(expectedTemplatePath, targetName);
+    return copyArtifact(builtTemplatePath, targetName);
 }
 
 /**
