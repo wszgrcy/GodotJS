@@ -367,6 +367,16 @@ namespace jsb
         }
 
         /**
+         * 模块被 Node 的加载器求值完成后登记它的默认导出（脚本类），调用方是加载钩子
+         * 追加在每个工程脚本模块源码末尾的那段代码（见 bridge/jsb_node_module_hooks.cpp 的 `scriptClassFooter`）。
+         *
+         * 这件事原先由引擎自己的 ES 模块解析器做（依赖图求值完后逐个模块解析）；求值交给 Node 之后，
+         * 引擎没有一个「求值结束」的回调可用，只能由源码末尾的登记代码在模块体跑完时反过来调这里。
+         * 少了这一步，`await import(...)` 拿到的类直接 `new` 会失败，得先有一份脚本资源把它带起来。
+         */
+        void note_evaluated_module(const String& p_module_id, const String& p_format, const v8::Local<v8::Value>& p_exports);
+
+        /**
          * 内嵌的 `godot.typeloader` 的导出对象，给类型绑定后的回调与 `godot` 模块的按需加载用。
          *
          * 取一次存着。返回空表示内嵌运行期没跑起来，或者那份模块自己加载失败。

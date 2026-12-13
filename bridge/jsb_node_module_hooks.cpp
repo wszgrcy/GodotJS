@@ -989,6 +989,50 @@ namespace jsb
 		},
 	};
 
+	// 工程脚本模块的源码末尾要追加一段登记动作（对应 __jsbNoteScriptClass）：模块体刚跑完，
+	// 就把默认导出登记成 Godot 脚本类，和旧引擎解析器「依赖图求值完再逐个解析」的语义一致。
+	// 少了它，`await import(...)` 拿到的脚本类要等某份脚本资源先把它实例化一次才 `new` 得动。
+	// 内嵌模块与 node_modules 里的包不加（和引擎侧 LoadedScript::is_script_module 同一套规则）。
+	//
+	// ES 写法还是 CommonJS 写法，看源码本身，不看格式标签：标签两边对不上是常态
+	//（Node 对 `.ts` 可能递 "typescript" 这个 CJS 标签，而真正跑起来又靠语法探测按 ES 模块执行，
+	// GodotJS 自己的格式表则把 `.ts` 一律算 module-typescript）。判错方向会直接把模块弄坏：
+	// 给真正的 CJS 模块静态 import 是语法错误；反过来在 ES 模块里读 module.exports 会 ReferenceError。
+	// 所以：源码里有顶层 ES 语法就按 ES 模块加（静态自引用拿命名空间，绑定是活的）；
+	// 其余按 CommonJS 加，并用 `typeof module` 兜底 —— ES 作用域里没有 module，typeof 不会报错，
+	// 万一这份模块被 Node 的语法探测升级成 ES 模块执行，这句也只是跳过，不会把模块弄坏。
+	function scriptClassFooter(spec, format, url, source) {
+		const protocol = moduleMap.specProtocol(spec);
+		if (protocol !== "res" && protocol !== "user") {
+			return "";
+		}
+		if (spec.includes("node_modules")) {
+			return "";
+		}
+		const esmFooter = () =>
+			// 自引用就是循环依赖的一条边：不会再长出第二份这个模块
+			`\n;import * as __jsbSelf from ${JSON.stringify(url)};\n;globalThis.__jsbNoteScriptClass(${JSON.stringify(spec)}, ${JSON.stringify(format)}, __jsbSelf);\n`;
+		const cjsFooter = () =>
+			`\n;if (typeof module === "object" && module) globalThis.__jsbNoteScriptClass(${JSON.stringify(spec)}, ${JSON.stringify(format)}, module.exports);\n`;
+		// 带强制扩展名的没有悬念：.mjs/.mts 必是 ES 模块，.cjs/.cts 必是 CommonJS
+		if (/\.(mjs|mts)$/.test(spec)) {
+			return esmFooter();
+		}
+		if (/\.(cjs|cts)$/.test(spec)) {
+			return cjsFooter();
+		}
+		// `.js` / `.ts` 看源码里的顶层 ES 语法。`export type` / `export interface` /
+		// `import type` 不算：它们剥完类型就不存在，写在 CommonJS 的 `.cts`/`.ts` 里也合法
+		//（有真实夹具靠这一点，误判会把静态 import 加进 CJS 模块弄出语法错误）。
+		if (/(^|\n)[ \t]*(?:import(?![ \t]+type\b)|export(?![ \t]+(?:type|interface)\b))[ \t{*"']/.test(source)) {
+			return esmFooter();
+		}
+		if (format === "commonjs" || format === "commonjs-typescript" || format === "typescript") {
+			return cjsFooter();
+		}
+		return "";
+	}
+
 	nodeModule.registerHooks({
 		resolve(specifier, context, nextResolve) {
 			// 已经是我们的 URL（引擎把资源路径转成的 file:// 形式）：原样收下，不再猜一次文件
@@ -1074,9 +1118,11 @@ namespace jsb
 			}
 			// 格式在 resolve 里就定了，Node 递过来的就是这个值；只有它没递过来
 			// （比如直接拿一个地址去 require）才自己算一遍
+			const source = String(globalThis.__jsbReadTextFile(spec));
+			const format = context.format ?? moduleMap.format(spec);
 			return {
-				format: context.format ?? moduleMap.format(spec),
-				source: String(globalThis.__jsbReadTextFile(spec)),
+				format,
+				source: source + scriptClassFooter(spec, format, url, source),
 				shortCircuit: true,
 			};
 		},
@@ -1227,6 +1273,28 @@ namespace jsb
             const String content = FileAccess::get_file_as_string(path);
             info.GetReturnValue().Set(impl::Helper::new_string(isolate, content));
         }
+
+        /**
+         * 工程脚本模块源码末尾那段登记代码的入口（见本文件里的 `scriptClassFooter`）：
+         * 模块体刚跑完时告诉引擎把默认导出登记成 Godot 脚本类。
+         */
+        void note_script_class(const v8::FunctionCallbackInfo<v8::Value>& info)
+        {
+            v8::Isolate* isolate = info.GetIsolate();
+            if (info.Length() < 3 || !info[0]->IsString())
+            {
+                return;
+            }
+            const v8::HandleScope handle_scope(isolate);
+            Environment* env = Environment::wrap(isolate->GetCurrentContext());
+            if (env == nullptr)
+            {
+                return;
+            }
+            const String module_id = impl::Helper::to_string(isolate, info[0]);
+            const String format = info[1]->IsString() ? impl::Helper::to_string(isolate, info[1]) : String();
+            env->note_evaluated_module(module_id, format, info[2]);
+        }
     } // namespace
 
     // 钩子读文件靠上面那两扇窗（`__jsbFileExists` / `__jsbReadTextFile`），它们直接踩在 C++ 的
@@ -1266,6 +1334,12 @@ namespace jsb
         const v8::Local<v8::Function> read_text_file_func = JSB_NEW_FUNCTION(context, read_text_file, {});
         context->Global()
                 ->Set(context, impl::Helper::new_string_ascii(isolate, "__jsbReadTextFile"), read_text_file_func)
+                .Check();
+
+        // 模块求值完成后的脚本类登记入口（每个工程脚本模块源码末尾追加的那段代码调它）
+        const v8::Local<v8::Function> note_script_class_func = JSB_NEW_FUNCTION(context, note_script_class, {});
+        context->Global()
+                ->Set(context, impl::Helper::new_string_ascii(isolate, "__jsbNoteScriptClass"), note_script_class_func)
                 .Check();
 
         // 说明符的搜索路径（工程根、res://node_modules、项目设置里额外加的），

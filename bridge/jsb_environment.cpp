@@ -1260,6 +1260,43 @@ namespace jsb
         return OK;
     }
 
+    void Environment::note_evaluated_module(const String& p_module_id, const String& p_format, const v8::Local<v8::Value>& p_exports)
+    {
+        check_internal_state();
+        // 从 JS 那边直接进来，已经身处 isolate；重复进入同一个 isolate 是允许的。
+        v8::Isolate* isolate = get_isolate();
+        v8::HandleScope handle_scope(isolate);
+        const v8::Local<v8::Context> context = context_.Get(isolate);
+        const v8::Context::Scope context_scope(context);
+
+        LoadedScript* record = find_script_module(p_module_id);
+        const bool is_new = record == nullptr;
+        if (is_new)
+        {
+            record = &script_modules_[p_module_id];
+            record->id = p_module_id;
+            record->source_info.source_filepath = p_module_id;
+            record->source_info.format = p_format;
+            record->note_source_state();
+            get_source_map_cache().invalidate(p_module_id);
+        }
+        if (!record->is_script_module() || !p_exports->IsObject())
+        {
+            return;
+        }
+
+        // 这里不要加「类上已有 ClassModuleId 标记就跳过」的防重登记判断：
+        // 脚本子类会从基类继承这个符号，那样会把所有跨脚本类继承的子类误判成已登记。
+        // 重复解析本身不需要防：footer 只在模块求值那次跑，热重载重新求值后
+        // `_parse_script_class` 走 existed 分支刷新同一份类信息，是幂等的。
+        const impl::TryCatch try_catch_parse(isolate);
+        ScriptClassInfo::_parse_script_class(isolate, context, *record, p_exports);
+        if (try_catch_parse.has_caught())
+        {
+            JSB_LOG(Error, "something wrong when parsing the evaluated module '%s'\n%s", p_module_id, BridgeHelper::get_exception(try_catch_parse));
+        }
+    }
+
     NativeObjectID Environment::crossbind(Object* p_this, ScriptClassID p_class_id, const Variant** p_args, int p_argcount)
     {
         this->check_internal_state();
