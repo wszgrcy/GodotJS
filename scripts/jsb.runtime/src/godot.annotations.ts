@@ -470,6 +470,49 @@ function export_flags(enum_type: Record<string, string | number>) {
 /** @deprecated Use createClassBinder() instead. */
 const ExportFlags = export_flags;
 
+/** 交给引擎的 rpc 配置；键名必须与 C++ 侧（bridge/jsb_class_info.cpp）读取的键逐字一致 */
+interface RpcEngineConfig {
+    rpc_mode?: number;
+    call_local?: boolean;
+    transfer_mode?: number;
+    channel?: number;
+}
+
+/**
+ * 把用户写的 RPCConfig 换算成交给引擎的登记配置。
+ *
+ * 用户没写的字段保持「没有这个键」，不能写成「键在、值为 undefined」：
+ * 引擎消费这份配置时（SceneRPCInterface::_parse_rpc_config）把 undefined 当成显式给出的非法值，
+ * 会整条跳过这项 RPC 的注册，远程调用被悄悄丢掉且不报错。没写的字段由引擎按默认值处理，
+ * 默认值与 GDScript 的 @rpc（gdscript_parser.cpp 的 rpc_annotation）一致：call_local=false、
+ * transfer_mode=reliable、channel=0；模式没写时 GDScript 会写入 RPC_MODE_AUTHORITY，这里照抄。
+ * 枚举值从引擎运行期获取，编译期不写死数字。
+ */
+function to_rpc_engine_config(config?: RPCConfig): RpcEngineConfig {
+    const engine_config: RpcEngineConfig = {};
+
+    if (typeof config === "object" && config !== null) {
+        if (typeof config.mode === "number") {
+            engine_config.rpc_mode = config.mode;
+        }
+        if (typeof config.sync === "string") {
+            engine_config.call_local = config.sync === "call_local";
+        }
+        if (typeof config.transfer_mode === "number") {
+            engine_config.transfer_mode = config.transfer_mode;
+        }
+        if (typeof config.transfer_channel === "number") {
+            engine_config.channel = config.transfer_channel;
+        }
+    }
+
+    if (typeof engine_config.rpc_mode === "undefined") {
+        engine_config.rpc_mode = lib_api.MultiplayerAPI.RPCMode.RPC_MODE_AUTHORITY;
+    }
+
+    return engine_config;
+}
+
 /** @deprecated Use createClassBinder() instead. */
 function rpc(config?: RPCConfig) {
     return function (target: any, name: string) {
@@ -479,16 +522,7 @@ function rpc(config?: RPCConfig) {
             throw new Error("Only methods with a string name can be registered for RPC");
         }
 
-        if (typeof config !== "undefined") {
-            jsb.internal.add_script_rpc(target, name, {
-                rpc_mode: config.mode,
-                call_local: typeof config.sync !== "undefined" ? config.sync == "call_local" : undefined,
-                transfer_mode: config.transfer_mode,
-                channel: config.transfer_channel,
-            });
-        } else {
-            jsb.internal.add_script_rpc(target, name, {});
-        }
+        jsb.internal.add_script_rpc(target, name, to_rpc_engine_config(config));
     };
 }
 
@@ -710,12 +744,7 @@ function createClassBinder(): ClassBinder {
             }
 
             for (const [name, config] of Object.entries(rpc_map)) {
-                jsb.internal.add_script_rpc(proto, name, {
-                    rpc_mode: config.mode,
-                    call_local: typeof config.sync !== "undefined" ? config.sync == "call_local" : undefined,
-                    transfer_mode: config.transfer_mode,
-                    channel: config.transfer_channel,
-                });
+                jsb.internal.add_script_rpc(proto, name, to_rpc_engine_config(config));
             }
 
             for (const [name, evaluator] of Object.entries(onready_map)) {

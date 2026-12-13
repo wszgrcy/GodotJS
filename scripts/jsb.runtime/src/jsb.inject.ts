@@ -374,6 +374,25 @@ require("godot.typeloader").on_type_loaded("Signal", function (type: any) {
     };
 });
 
+require("godot.typeloader").on_type_loaded("Node", function (type: any) {
+    const { jsb } = require("godot.lib.api");
+    const get_member = jsb.internal.names.get_member;
+    const rpc_id_name = get_member("rpc_id");
+
+    // 开启驼峰绑定的工程里 rpc_id 的真名就是 rpcId，不需要再挂别名，否则会把真方法遮掉。
+    if (rpc_id_name === "rpcId") {
+        return;
+    }
+
+    // 发布说明承诺过的驼峰别名：每次访问都转发到 rpc_id 本体，行为与 rpc_id 完全一致。
+    Object.defineProperty(type.prototype, "rpcId", {
+        configurable: true,
+        get: function (this: any) {
+            return this[rpc_id_name];
+        },
+    });
+});
+
 (function () {
     Object.defineProperty(require("godot"), "GLOBAL_GET", {
         value: function (entry_path: string): any {

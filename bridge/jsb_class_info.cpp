@@ -160,24 +160,104 @@ namespace jsb
                         {
                             v8::Local<v8::Object> rpc_obj = rpc_val.As<v8::Object>();
                             Dictionary rpc_config;
-                            
+
+                            // 字段要「写了且值的类型对」才算有效配置。以前只要键存在就直接强转：
+                            // undefined 强转成数字得到的是随机值，引擎（SceneRPCInterface）拿到非法的
+                            // rpc_mode/transfer_mode 会整条拒收这条 RPC，远程调用静默丢失，比这里报错难查得多。
+                            // 类型不对的字段现在按「没写」跳过并记一条错误日志；键完全没写才是合法的省略，
+                            // 由引擎按默认值兜底（与 GDScript @rpc 省略对应字段时的行为一致）。
+                            auto log_bad_rpc_field = [&](const char* field, const v8::Local<v8::Value>& val)
+                            {
+                                String got = "other";
+                                if (val.IsEmpty())
+                                {
+                                    got = "no value";
+                                }
+                                else if (val->IsUndefined())
+                                {
+                                    got = "undefined";
+                                }
+                                else if (val->IsNull())
+                                {
+                                    got = "null";
+                                }
+                                else if (val->IsBoolean())
+                                {
+                                    got = "boolean";
+                                }
+                                else if (val->IsNumber())
+                                {
+                                    got = "number";
+                                }
+                                else if (val->IsString())
+                                {
+                                    got = "string";
+                                }
+                                else if (val->IsObject())
+                                {
+                                    got = "object";
+                                }
+                                JSB_LOG(Error, "(script-parser) rpc config of method '%s': field '%s' is not valid (got %s); treated as not provided",
+                                    name_s, field, got);
+                            };
+
+                            // 用 HasOwnProperty 而不是 Has：浏览器档的 V8 兼容层只提供前者；
+                            // 配置对象是普通对象字面量，自有属性判断与全链判断结果相同，还更准。
                             // for `rpc_config[name]`, a StringName has an identical hash of it's underlying String
                             // and returns true for equality check. So, it's safe to use jsb_string_name here
-                            if (v8::Local<v8::Value> config_val; rpc_obj->Get(p_context, jsb_name(environment, rpc_mode)).ToLocal(&config_val))
+                            if (rpc_obj->HasOwnProperty(p_context, jsb_name(environment, rpc_mode)).FromMaybe(false))
                             {
-                                rpc_config[jsb_string_name(rpc_mode)] = config_val.As<v8::Int32>()->Value();
+                                v8::Local<v8::Value> config_val;
+                                int32_t rpc_mode_value = 0;
+                                if (rpc_obj->Get(p_context, jsb_name(environment, rpc_mode)).ToLocal(&config_val)
+                                    && config_val->IsNumber() && config_val->Int32Value(p_context).To(&rpc_mode_value))
+                                {
+                                    rpc_config[jsb_string_name(rpc_mode)] = rpc_mode_value;
+                                }
+                                else
+                                {
+                                    log_bad_rpc_field("rpc_mode", config_val);
+                                }
                             }
-                            if (v8::Local<v8::Value> config_val; rpc_obj->Get(p_context, jsb_name(environment, call_local)).ToLocal(&config_val))
+                            if (rpc_obj->HasOwnProperty(p_context, jsb_name(environment, call_local)).FromMaybe(false))
                             {
-                                rpc_config[jsb_string_name(call_local)] = config_val.As<v8::Boolean>()->Value();
+                                v8::Local<v8::Value> config_val;
+                                if (rpc_obj->Get(p_context, jsb_name(environment, call_local)).ToLocal(&config_val) && config_val->IsBoolean())
+                                {
+                                    rpc_config[jsb_string_name(call_local)] = config_val.As<v8::Boolean>()->Value();
+                                }
+                                else
+                                {
+                                    log_bad_rpc_field("call_local", config_val);
+                                }
                             }
-                            if (v8::Local<v8::Value> config_val; rpc_obj->Get(p_context, jsb_name(environment, transfer_mode)).ToLocal(&config_val))
+                            if (rpc_obj->HasOwnProperty(p_context, jsb_name(environment, transfer_mode)).FromMaybe(false))
                             {
-                                rpc_config[jsb_string_name(transfer_mode)] = config_val.As<v8::Int32>()->Value();
+                                v8::Local<v8::Value> config_val;
+                                int32_t transfer_mode_value = 0;
+                                if (rpc_obj->Get(p_context, jsb_name(environment, transfer_mode)).ToLocal(&config_val)
+                                    && config_val->IsNumber() && config_val->Int32Value(p_context).To(&transfer_mode_value))
+                                {
+                                    rpc_config[jsb_string_name(transfer_mode)] = transfer_mode_value;
+                                }
+                                else
+                                {
+                                    log_bad_rpc_field("transfer_mode", config_val);
+                                }
                             }
-                            if (v8::Local<v8::Value> config_val; rpc_obj->Get(p_context, jsb_name(environment, channel)).ToLocal(&config_val))
+                            if (rpc_obj->HasOwnProperty(p_context, jsb_name(environment, channel)).FromMaybe(false))
                             {
-                                rpc_config[jsb_string_name(channel)] = config_val.As<v8::Int32>()->Value();
+                                v8::Local<v8::Value> config_val;
+                                int32_t channel_value = 0;
+                                if (rpc_obj->Get(p_context, jsb_name(environment, channel)).ToLocal(&config_val)
+                                    && config_val->IsNumber() && config_val->Int32Value(p_context).To(&channel_value))
+                                {
+                                    rpc_config[jsb_string_name(channel)] = channel_value;
+                                }
+                                else
+                                {
+                                    log_bad_rpc_field("channel", config_val);
+                                }
                             }
                             jsb_check(!p_class_info->rpc_config.has(name_s));
                             p_class_info->rpc_config[name_s] = rpc_config;

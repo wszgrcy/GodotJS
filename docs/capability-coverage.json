@@ -392,6 +392,36 @@
       ]
     },
     {
+      "id": "rpc-registration",
+      "title": "联机 RPC 的注册语义（@rpc / bind.rpc，默认值与 GDScript 一致）",
+      "note": "JS 登记 RPC 时只把用户写过的字段交给引擎：没写的字段保持缺键，由引擎按 GDScript @rpc 的默认值兜底（模式省略时等价 authority）；字段值类型不对（比如 undefined 或字符串）按没写处理并在引擎日志里记明是哪个字段。rpc_id 的驼峰别名 rpcId 可调用且行为与 rpc_id 一致。用例是双进程 ENet 联机场景，由测试矩阵的 rpc 步骤同时起两份引擎驱动。",
+      "runtimes": [
+        "node"
+      ],
+      "checks": [
+        {
+          "kind": "scene",
+          "scene": "res://tests/rpc/Rpc.tscn",
+          "evidence": "参数没按原类型到达"
+        },
+        {
+          "kind": "scene",
+          "scene": "res://tests/rpc/Rpc.tscn",
+          "evidence": "非权威方的裸写 RPC 竟然送达了（裸写应等价 authority）"
+        },
+        {
+          "kind": "scene",
+          "scene": "res://tests/rpc/Rpc.tscn",
+          "evidence": "this.rpcId 不是函数：驼峰别名没挂上"
+        },
+        {
+          "kind": "scene",
+          "scene": "res://tests/rpc/Rpc.tscn",
+          "evidence": "badFieldsEcho"
+        }
+      ]
+    },
+    {
       "id": "intl-and-icu",
       "title": "Intl 与 Unicode 属性正则",
       "note": "Intl（排序、数字格式、分段、本地化日期）依赖 ICU 数据文件 icudtl.dat；`\\p{Script=Han}` 这类 Unicode 属性正则读的是 V8 内置的字符属性表，不需要数据文件。不支持它的引擎会在解析期就抛异常，整个模块加载失败，所以这条要在运行期钉住。",

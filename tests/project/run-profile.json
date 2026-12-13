@@ -154,6 +154,13 @@
         "web"
       ],
       "reason": "讲的全是浏览器那套原生 ES 模块的边界：require 要报错、Node 内置模块取不到、CommonJS 靠导出器套壳。Node 档有真正的 require，这些断言在那边不成立"
+    },
+    {
+      "scene": "res://tests/rpc/Rpc.tscn",
+      "runtimes": [
+        "node"
+      ],
+      "reason": "联机 RPC 用例要外部脚本同时再起一份引擎用 ENet 联机（见 scripts/test/run-runtime-matrix.mts 的 rpc 那一步）：浏览器档起不了第二份进程，单进程时被测场景自己识别没拿到配对环境变量，打一行跳过说明后直接过"
     }
   ],
   "nodeOnlyPaths": [
@@ -220,6 +227,10 @@
     {
       "path": "res://tests/module-resolution/",
       "reason": "讲的全是 Node 的模块解析：node_modules 向上查找、package.json 的 exports、协议根那份 package.json、require 的后缀探测表。浏览器档没有 Node 的加载器，这些断言在那边不成立"
+    },
+    {
+      "path": "res://tests/rpc/",
+      "reason": "脚本顶层读 Node 的 process.env 认双进程角色，浏览器档没有 process，这份脚本也不该进浏览器的预载清单"
     }
   ],
   "expectedErrors": [

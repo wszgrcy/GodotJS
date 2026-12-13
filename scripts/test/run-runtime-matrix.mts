@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
+import { createSocket } from "node:dgram";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, Server as HttpServer } from "node:http";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
@@ -352,6 +353,18 @@ function startEngineInstance(label: string, command: string, args: string[], opt
         child.on("close", (status) => {
             console.log(output.trimEnd());
             resolve({ output, status });
+        });
+    });
+}
+
+/** 现抓一个空闲的 UDP 端口给 ENet 用（占用与释放都在毫秒级，留给双进程自己绑） */
+function pickFreeUdpPort(): Promise<number> {
+    return new Promise((resolvePromise, rejectPromise) => {
+        const socket = createSocket("udp4");
+        socket.on("error", rejectPromise);
+        socket.bind(0, "127.0.0.1", () => {
+            const port = (socket.address() as { port: number }).port;
+            socket.close(() => resolvePromise(port));
         });
     });
 }
@@ -861,6 +874,42 @@ async function runHostProject(label: string, binaryPath: string) {
         );
     }
     console.log(`${label} debug two instances: 两份引擎各自开到 ${String(reportA.port)} / ${String(reportB.port)}，互相也只认得对方的那个端口`);
+
+    // 联机 RPC 注册语义（res://tests/rpc/Rpc.tscn）：同时起两份引擎，用 ENet 在 127.0.0.1 联机，
+    // 双向调用核对注册配置语义（只写模式的调用、裸写等价 authority、rpcId 驼峰别名等，
+    // 用例细节在场景脚本里）。两边都跑完全部用例并做完收尾握手才算过；任何一边判负这一步就红。
+    // 服务器先起、隔一会儿客户端再来，避免客户端在服务器还没开始监听前就把重试窗口耗掉；
+    // 端口现抓空闲号码，两份进程用同一个。
+    const rpcPort = await pickFreeUdpPort();
+    const rpcArgs = [
+        "--audio-driver", "Dummy", "--headless", "--path", projectPath, "res://tests/rpc/Rpc.tscn",
+    ];
+
+    const rpcServerPromise = startEngineInstance(`${label} rpc server`, binaryPath, rpcArgs, {
+        cwd: projectPath,
+        env: { JSB_RPC_ROLE: "server", JSB_RPC_PORT: String(rpcPort) },
+    });
+    await new Promise((sleepResolve) => setTimeout(sleepResolve, 1500));
+    const [rpcServerInstance, rpcClientInstance] = await Promise.all([
+        rpcServerPromise,
+        startEngineInstance(`${label} rpc client`, binaryPath, rpcArgs, {
+            cwd: projectPath,
+            env: { JSB_RPC_ROLE: "client", JSB_RPC_PORT: String(rpcPort) },
+        }),
+    ]);
+
+    for (const [roleName, instance] of [["server", rpcServerInstance], ["client", rpcClientInstance]] as const) {
+        if (instance.status !== 0) {
+            throw new Error(`${label} rpc ${roleName}: 退出码 ${String(instance.status)}——双进程联机 RPC 用例这半边没跑过（见上面它的输出）`);
+        }
+        // 场景单进程（没拿到环境变量）时会打一行 SKIP 后直接报成功，这里要排除那种空跑：
+        // 环境变量没传到进程就当场报，免得两个 SKIP 冒充一份通过的联机用例。
+        if (instance.output.includes("RPC SKIP")) {
+            throw new Error(`${label} rpc ${roleName}: 场景报的是跳过（RPC SKIP），环境变量 JSB_RPC_ROLE / JSB_RPC_PORT 没生效`);
+        }
+        assertProjectRunPassed(`${label} rpc ${roleName}`, instance.output);
+    }
+    console.log(`${label} rpc: 双进程在 127.0.0.1:${String(rpcPort)} 上联机，两边的联机 RPC 用例全部跑过`);
 
     // 退出钩子：要验的是“引擎收摊之后发生了什么”（process.on('exit') 跑没跑、钩子里造的未处理
     // 拒结报没报出来），这些行在哨兵之后，只有把本场景当主场景单独起一个进程才看得见。
