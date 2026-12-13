@@ -1,5 +1,108 @@
 # @godot-js/editor
 
+## 1.4.7
+
+### Patch Changes
+
+-   5be50e3: 修复 `await import(...)` 拿到的脚本类不能直接 `new`（模块求值完成后不再登记脚本类）
+
+    把 ES 模块交给 Node 的加载器之后，「模块求值完成就把默认导出登记成 Godot 脚本类」这一步丢了：
+    旧引擎自己的解析器在依赖图求值完会对每个模块跑一遍登记，Node 只负责求值，没有留这个回调。
+    表现是工程里任何**只被 import、还没被脚本资源加载过**的脚本类，`new` 出来直接抛
+    `unexpected 'new.target', you may be instantiating a script class which is not exported as default`；
+    先 `ResourceLoader.load` 一遍再 `new` 才正常。老工程「构建产物丢进约定目录、`import` 完直接实例化」
+    的写法整片被砸断，而发布说明里「动态 import 照样登记成脚本类」的承诺仍然成立。
+
+    补法：模块加载钩子在每个工程脚本模块（`res://` / `user://`，`node_modules` 除外，
+    与引擎侧 `LoadedScript::is_script_module` 同一套规则）的源码末尾追加一段登记调用 ——
+    ES 写法用自引用（循环依赖的一条边，不会长出第二份模块）拿命名空间，CommonJS 直接取
+    `module.exports`；模块体跑完就地调 `Environment::note_evaluated_module`，登记逻辑与
+    `Environment::load` 原来那份共用（同一份 `ScriptClassInfo::_parse_script_class`）。
+    ES 还是 CommonJS 按源码里的顶层语法判，不按 Node 递的格式标签：标签两边对不上是常态
+    （Node 对 `.ts` 会递 CJS 标签 `"typescript"`，实际执行又按 ES 模块跑）。登记前先查类对象上的
+    `ClassModuleId` 标记，脚本资源先加载过也不会重复解析。
+
+    没打补丁时的现象分两种顺序（都实测过，方便对号排查）：先 `ResourceLoader.load` 再 `import` 一切
+    正常（登记随首次用到脚本类的那步发生）；**先 `import` 后 `load`** 时，load 之后 `can_instantiate()`
+    返回 true 但 JS 侧 `new` 仍报错，要到首次 `script.new()` 这类真正实例化的调用才把登记补上。
+    打补丁后所有顺序都直接可用。
+
+    回归用例在 `tests/project/tests/script-class/`：新增夹具 `libs/lib-import-only.ts`
+    （除该用例外任何地方不得引用），断言「第一次 `await import` 且从未碰过脚本资源」时
+    `new` 出来的就是真引擎对象。未打补丁判负（原样复现 `unexpected 'new.target'`），打过判过。
+
+-   d1f32a4: 让 package.json 声明为 `"type": "module"` 的包里的 `.js` 按 ES 模块加载
+
+    npm 上有一批包把自己声明成 ES 模块（package.json 写 `"type": "module"`），入口仍然是
+    `.js`。GodotJS 之前只把 `.mjs` 当 ES 模块，`.js` 一律按 CommonJS 读——把源码包进
+    `(function(exports, require, module, __filename, __dirname){ ... })` 再执行。这类包的
+    `export` 关键字落进函数体里，直接抛 `SyntaxError: Unexpected token 'export'`，
+    整个包 import 不进来。
+
+    ES 模块解析器现在多认一条规则：从文件所在目录往上找最近的 package.json，它写了
+    `"type": "module"` 就把这个 `.js` 交给 V8 的模块机制加载。工程根目录那份 package.json
+    不参与判断——它描述的是构建工具的模块格式（很多工程因为它写了 `"type": "module"`），
+    不代表引擎里 `.js` 的加载格式；只认包边界上的声明。每个目录只读一次 package.json。
+
+    回归用例在 `tests/jsb/test_jsb_esm_runtime.h`，夹具是 `tests/project/tests/esm/pkg_type_module/`
+    （package.json 声明 module，入口 index.js 里再相对 import 同目录的 sub.js）。
+    未打补丁判负（`Cannot use import statement outside a module`），打过判过。
+
+-   28e1cb1: 修复工程根目录下的模块算上级目录时少一个斜杠，相对 import 找不到文件
+
+    `PathUtil::dirname("res://a.mjs")` 返回 `res:/`：它只剔掉最后一个斜杠，把协议后面的双斜杠
+    也削掉了一个。相对 import 靠它拼路径，拼出 `res:/b.mjs` 后过不了路径归一化，解析器报
+    `unknown module`。后果是放在工程根目录的模块没法相对 import 同目录的兄弟模块，
+    `module.path` 也跟着是错的 `res:/`。
+
+    `dirname` 现在把截出来、以 `:/` 结尾的结果补回一个斜杠（`res:/` → `res://`）。
+    `res://a/b.js`、绝对路径、Windows 盘符路径的行为不变。
+
+    回归用例在 `tests/jsb/test_jsb_esm_runtime.h`：工程根目录下的 `esm_root_a.mjs` 相对 import
+    同目录的 `esm_root_b.mjs`。未打补丁判负（解析到 `res:/esm_root_b.mjs`），打过判过。
+
+-   9305686: 修复 JS 登记 RPC 时配置没写全就整条静默失效（裸写 @rpc 完全不能用）
+
+    JS 侧登记 RPC 时把四项配置凑齐整套交给引擎：用户没写的字段也以「键存在、值为 undefined」的形式
+    递过去。引擎（SceneRPCInterface）把这种 undefined 当成显式给出的非法值，整条 RPC 的注册直接跳过，
+    对端回一句 "Invalid RPC mode."，调用无声丢掉。只写模式的写法也一样被拒：实测客户端调用服务器的
+    方法，服务器报 `RPC 'bareEcho' is not allowed ... Mode is ""`，而对端的注册干脆没登记上
+    （报 "Method not found"）；发起端本地 `rpc_id` 却返回成功，调用看着像正常发出。只有四项全写
+    （mode、sync、transfer_mode、transfer_channel）的调用才真的送达。发布说明承诺过的 `rpcId`
+    驼峰别名运行期也不存在，只有类型声明里有。
+
+    登记改成与 GDScript 的 @rpc（gdscript_parser.cpp 的 rpc_annotation）逐项一致：用户写过的字段才
+    交给引擎，没写的保持缺键、由引擎按默认值兜底（call_local=false、transfer_mode=reliable、
+    channel=0）；模式省略时与 GDScript 相同按 authority 登记（RPC_MODE_AUTHORITY）。旧版 rpc()
+    装饰器（godot.annotations）和 createClassBinder().rpc 两条登记路径同一套换算。C++ 读取层
+    （jsb_class_info.cpp）同步加固：rpc_mode、transfer_mode、channel 不是数字，call_local 不是
+    布尔时，按「没写」跳过并记一条错误日志写明是哪个字段、实际给了什么类型，不再强转。rpc_id 的
+    驼峰别名 rpcId 补上运行期实现：每次访问转发到 rpc_id 本体，行为与 rpc_id 完全一致；开启驼峰
+    绑定的工程里真名本来就是 rpcId，不再重复挂别名。
+
+    回归用例在 `tests/project/tests/rpc/`：双 ENet 进程（服务器与客户端）双向调用，钉住四项全写
+    （参数按原类型到达）、只写模式、旧装饰器只写模式、裸写等价 authority（权威方送达、非权威方在
+    有界观察窗口内不送达）、rpcId 别名，以及一条字段类型写坏的登记（call_local 给字符串、
+    transfer_mode 与 channel 给 undefined，其余有效字段保留，调用照常送达）。测试矩阵新增 rpc
+    server/client 步骤同时起两份引擎驱动，任何一边判负该步骤即红；单进程加载该场景时它打一行
+    跳过说明。修复前的二进制判负（调用被对端拒收、确认等不到、rpcId 不是函数），修复后判过。
+
+-   0f73e31: 修复定时器延时被定时器轮向下取整，导致定时器提前触发、重复定时器跑得比设定值快
+
+    定时器轮把时间切成格子，延时要换算成「往后数几格」。换算用的是向下取整，而最内层格子到期时
+    不再核对到期时间，于是请求的毫秒数会被改小：粒度 10ms 时，`setTimeout(fn, 16)` 与
+    `setTimeout(fn, 19)` 都只等 10ms 轮子时间就触发（实测墙上时间 14ms 与 7ms），
+    `setInterval(fn, 16)` 因此变成每 10ms 响一次（实测平均间隔 10.00ms）。延时越大偏得越多，
+    `setTimeout(fn, 105)` 实测 96ms 就响。
+
+    定时器轮最小粒度从 10ms 改为 1ms。粒度为 1ms 时换算不再改变延时的毫秒数，到期时间就是请求的
+    毫秒数；外层格子到期时本来就会核对到期时间并把剩余时间重新安排，所以不会提前触发。
+    覆盖范围 6^12 ms 约 25 天，仍放得下 int32 上限的延时。
+
+    回归用例在 `tests/project/tests/timer/`：新增「延时不能被取小」一段，量 1、5、15、16、19、
+    25、29 这些非 10 倍数的延时，以及 `setInterval` 相邻两次触发的平均间隔，都要求不短于设定值；
+    量化余量从 10ms 收紧到 1ms。未打补丁判负（`setTimeout(60ms)` 实际 56ms 触发），打过判过。
+
 ## 1.4.0
 
 ### Minor Changes
@@ -661,19 +764,20 @@
 -   e28d324: **Feature:** Added settings to optionally generate `.d.ts` files for Godot scene files in the Editor.
 -   8998cef: `--generate-types` now follows the engine locale for doc comments
 
-        `DocData` always holds the raw English text from `doc/classes/*.xml`; the editor only
-        translates on display, through `DTR()`. The type generator read the raw text, so generated
-        `.d.ts` files came out English whatever locale was passed.
+            `DocData` always holds the raw English text from `doc/classes/*.xml`; the editor only
+            translates on display, through `DTR()`. The type generator read the raw text, so generated
+            `.d.ts` files came out English whatever locale was passed.
 
-        Wrapping the doc text fields in `DTR()` makes `godot --headless --editor --generate-types
+            Wrapping the doc text fields in `DTR()` makes `godot --headless --editor --generate-types
 
-    -l zh_Hans` emit the official Simplified Chinese class reference, i.e. the same strings the
-editor Help panel shows. This works for the locales the engine ships doc translations for
-(`zh_Hans`, `zh_Hant`, `fr`, `es`, `ru`, `ko`, ...). The locale has to match the doc catalog
-exactly: `zh_CN` is not one of them and silently falls back to English.
+        -l zh_Hans` emit the official Simplified Chinese class reference, i.e. the same strings the
 
-        With the default locale the text stays English, since `DTR()` returns the source string when
-        no doc translation is loaded.
+    editor Help panel shows. This works for the locales the engine ships doc translations for
+    (`zh_Hans`, `zh_Hant`, `fr`, `es`, `ru`, `ko`, ...). The locale has to match the doc catalog
+    exactly: `zh_CN` is not one of them and silently falls back to English.
+
+            With the default locale the text stays English, since `DTR()` returns the source string when
+            no doc translation is loaded.
 
 -   e28d324: fix: exported properties no longer leak into the base class.
     feat: inherited properties now class categorized in the Editor.
