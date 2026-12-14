@@ -207,11 +207,15 @@ public:
 #if !GODOT_4_7_OR_NEWER
     virtual Script* create_script() const override;
 #endif
-#if GODOT_4_8_OR_NEWER && defined(TOOLS_ENABLED)
+#if !GODOT_4_8_OR_NEWER
+    // 4.8 起 validate/ScriptError/Warning 挪进了只在编辑器构建编译的 EditorLanguage，
+    // ScriptLanguage 上不再有 validate；非编辑器构建里它彻底不存在。
+    virtual bool validate(const String& p_script, const String& p_path = "", List<String>* r_functions = nullptr, List<ScriptError>* r_errors = nullptr, List<Warning>* r_warnings = nullptr, HashSet<int>* r_safe_lines = nullptr) const override;
+#else
+#if defined(TOOLS_ENABLED)
     friend class GodotJSEditorLanguage;
     virtual EditorLanguage* get_editor_language() override;
-#else
-    virtual bool validate(const String& p_script, const String& p_path = "", List<String>* r_functions = nullptr, List<ScriptError>* r_errors = nullptr, List<Warning>* r_warnings = nullptr, HashSet<int>* r_safe_lines = nullptr) const override;
+#endif
 #endif
     virtual Ref<Script> make_template(const String& p_template, const String& p_class_name, const String& p_base_class_name) const override;
     virtual void reload_all_scripts() override;

@@ -437,7 +437,7 @@ EditorLanguage* GodotJSScriptLanguage::get_editor_language()
     static GodotJSEditorLanguage editor_language;
     return &editor_language;
 }
-#else
+#elif !GODOT_4_8_OR_NEWER
 bool GodotJSScriptLanguage::validate(const String& p_script, const String& p_path, List<String>* r_functions, List<ScriptError>* r_errors, List<Warning>* r_warnings, HashSet<int>* r_safe_lines) const
 {
     if (environment_->validate_script(p_path))
