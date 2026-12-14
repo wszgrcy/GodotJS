@@ -24,7 +24,7 @@ env:
     warnings=extra
     strict_checks=yes
     module_text_server_fb_enabled=yes
-    "accesskit_sdk_path=${{ github.workspace }}/${{ inputs.version_mm == '4.5' && 'accesskit-c-0.17.0' || (inputs.version_mm == '4.6' && 'accesskit-c-0.18.0' || 'accesskit-c-0.22.3') }}"
+    "accesskit_sdk_path=${{ github.workspace }}/${{ inputs.version_mm == '4.5' && 'accesskit-c-0.17.0' || (inputs.version_mm == '4.6' && 'accesskit-c-0.18.0' || (inputs.version_mm == '4.8' && 'accesskit-c-0.23.1' || 'accesskit-c-0.22.3')) }}"
 
 jobs:
   build-macos:
@@ -126,6 +126,19 @@ jobs:
 
       - name: Extract pre-built AccessKit 0.22.3 [4.7]
         if: inputs.version_mm == '4.7'
+        run: unzip -o accesskit_c.zip
+
+      - name: Download pre-built AccessKit 0.23.1 [4.8]
+        if: inputs.version_mm == '4.8'
+        uses: dsaltares/fetch-gh-release-asset@1.1.2
+        with:
+          repo: godotengine/godot-accesskit-c-static
+          version: tags/0.23.1
+          file: accesskit-c-0.23.1.zip
+          target: accesskit_c.zip
+
+      - name: Extract pre-built AccessKit 0.23.1 [4.8]
+        if: inputs.version_mm == '4.8'
         run: unzip -o accesskit_c.zip
 
       - name: Setup Vulkan SDK

@@ -45,9 +45,9 @@ jobs:
           - version: 4.7.2
             version_mm: 4.7
             version_ref: 4.7.2-stable
-#          - version: 4.8dev
-#            version_mm: 4.8
-#            version_ref: master
+          - version: 4.8
+            version_mm: 4.8
+            version_ref: 4.8-stable
     uses: ./.github/workflows/build_engine_version.yml
     with:
       version: ${{ matrix.version }}
@@ -64,7 +64,7 @@ jobs:
       matrix:
         include:
           - version: 4.7.2
-#          - version: 4.8dev
+          - version: 4.8
     with:
       version: ${{ matrix.version }}
 
@@ -87,5 +87,4 @@ jobs:
     uses: ./.github/workflows/misc_release.yml
     secrets: inherit
     with:
-      versions: '4.7.2'
-#      versions: '4.7.2, 4.8'
+      versions: '4.7.2, 4.8'
