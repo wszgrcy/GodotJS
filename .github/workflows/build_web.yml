@@ -73,7 +73,13 @@ jobs:
         env:
           GODOT_VERSION: ${{ inputs.version }}
         run: |
-          echo "emscripten=4.0.11" >> $GITHUB_OUTPUT
+          # Godot 4.8 把 Emscripten 下限抬到了 6.0.1（dlink+threads 组合还要 6.0.12），
+          # 与官方 CI 钉的 6.0.12 对齐；4.7 继续用原来的 4.0.11。
+          if [ "$GODOT_VERSION" = "4.8" ]; then
+            echo "emscripten=6.0.12" >> $GITHUB_OUTPUT
+          else
+            echo "emscripten=4.0.11" >> $GITHUB_OUTPUT
+          fi
 
       - name: Set up Emscripten
         uses: mymindstorm/setup-emsdk@v14

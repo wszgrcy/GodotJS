@@ -360,7 +360,7 @@ namespace jsb
 
             if (v8_argc == 0)
             {
-                static const Vector2 zero;
+                static const Vector2 zero{};
                 bind_valuetype(isolate, self, zero);
                 return;
             }
@@ -426,7 +426,7 @@ namespace jsb
             const int v8_argc = info.Length();
             if (v8_argc == 0)
             {
-                static const Vector2i zero;
+                static const Vector2i zero{};
                 bind_valuetype(isolate, self, zero);
                 return;
             }
@@ -492,7 +492,7 @@ namespace jsb
             const int v8_argc = info.Length();
             if (v8_argc == 0)
             {
-                static const Vector3 zero;
+                static const Vector3 zero{};
                 bind_valuetype(isolate, self, zero);
                 return;
             }
@@ -564,7 +564,7 @@ namespace jsb
             const int v8_argc = info.Length();
             if (v8_argc == 0)
             {
-                static const Vector3i zero;
+                static const Vector3i zero{};
                 bind_valuetype(isolate, self, zero);
                 return;
             }
@@ -636,7 +636,7 @@ namespace jsb
             const int v8_argc = info.Length();
             if (v8_argc == 0)
             {
-                static const Vector4 zero;
+                static const Vector4 zero{};
                 bind_valuetype(isolate, self, zero);
                 return;
             }
@@ -714,7 +714,7 @@ namespace jsb
             const int v8_argc = info.Length();
             if (v8_argc == 0)
             {
-                static const Vector4i zero;
+                static const Vector4i zero{};
                 bind_valuetype(isolate, self, zero);
                 return;
             }
@@ -792,7 +792,7 @@ namespace jsb
             const int v8_argc = info.Length();
             if (v8_argc == 0)
             {
-                static const Rect2 zero;
+                static const Rect2 zero{};
                 bind_valuetype(isolate, self, zero);
                 return;
             }
@@ -888,7 +888,7 @@ namespace jsb
             const int v8_argc = info.Length();
             if (v8_argc == 0)
             {
-                static const Rect2i zero;
+                static const Rect2i zero{};
                 bind_valuetype(isolate, self, zero);
                 return;
             }

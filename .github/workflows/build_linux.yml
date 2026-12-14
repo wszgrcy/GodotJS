@@ -65,6 +65,11 @@ jobs:
 
       - name: Setup Godot dependencies
         run: |
+          # runner 镜像里预置的 Microsoft apt 源偶发 403，会让 apt-get update 整体失败；
+          # 要装的包都不在它里面，更新前直接移除。
+          for f in /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+            grep -q packages.microsoft.com "$f" && sudo rm -f "$f" || true
+          done
           sudo apt-get update
           sudo apt-get install libwayland-bin # TODO: Figure out somehow how to embed this one.
           if [ "${{ matrix.target }}" == "editor" ]; then
@@ -255,6 +260,10 @@ jobs:
 
       - name: Setup Godot dependencies
         run: |
+          # 同上：先移除偶发 403 的 Microsoft apt 源，再更新。
+          for f in /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+            grep -q packages.microsoft.com "$f" && sudo rm -f "$f" || true
+          done
           sudo apt-get update
           sudo apt-get install libwayland-bin mesa-vulkan-drivers
 
