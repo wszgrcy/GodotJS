@@ -94,6 +94,37 @@ jobs:
           cache-name: android-${{ matrix.target }}-${{inputs.version}}-${{ matrix.engine }}
         continue-on-error: true
 
+      - name: Add Maven Central mirror for Gradle
+        run: |
+          # runner 的共享出口 IP 会被 repo.maven.apache.org 限流（429 Too Many
+          # Requests），gradle 解析依赖时整步失败。Maven Central 在 Google Cloud
+          # 有全量镜像（不限流、内容同步），用 init 脚本把它插到所有仓库前面。
+          # init 脚本里的 allprojects / beforeSettings 都在工程自己的构建脚本
+          # 之前执行，所以镜像仓库会排在 google()/mavenCentral() 前面被先试。
+          mkdir -p "$HOME/.gradle/init.d"
+          cat > "$HOME/.gradle/init.d/maven-central-mirror.gradle" <<'EOF'
+          def centralMirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+
+          beforeSettings { settings ->
+              settings.pluginManagement {
+                  repositories {
+                      maven { url = centralMirror }
+                  }
+              }
+          }
+
+          allprojects {
+              buildscript {
+                  repositories {
+                      maven { url = centralMirror }
+                  }
+              }
+              repositories {
+                  maven { url = centralMirror }
+              }
+          }
+          EOF
+
       - name: Generate Godot templates
         run: |
           cd platform/android/java
