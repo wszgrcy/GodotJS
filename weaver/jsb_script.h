@@ -120,7 +120,14 @@ public:
     // we expect Godot calling this after loaded_?
     // is_valid() will ensure the module is loaded.
     // [INTERNAL] if it's not expected, call `_is_valid` instead.
+    // 4.8 把 Script::is_valid() 改名成了 is_script_valid()，旧名字上再留一层转发，
+    // 模块内部（及只认旧名字的调用方）照旧用 is_valid()。
+#if GODOT_4_8_OR_NEWER
+    virtual bool is_script_valid() const override { ensure_module_loaded(); return _is_valid(); }
+    bool is_valid() const { return is_script_valid(); }
+#else
     virtual bool is_valid() const override { ensure_module_loaded(); return _is_valid(); }
+#endif
     virtual bool is_tool() const override { return is_valid() && script_class_info_.is_tool(); }
     virtual bool is_abstract() const override { return is_valid() && script_class_info_.is_abstract(); }
 

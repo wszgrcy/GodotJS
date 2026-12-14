@@ -438,7 +438,7 @@ namespace jsb
             // from another thread than the one that owns it. That's not permitted.
             jsb_check(script_instance->is_shadow());
 
-            Ref<GodotJSScript> script = script_instance->get_script();
+            Ref<GodotJSScript> script = script_instance->get_js_script();
             ScriptInstance* non_shadow_instance = script->instance_construct(p_godot_obj, false);
 
             if (non_shadow_instance && environment->try_get_object(p_godot_obj, r_jval))

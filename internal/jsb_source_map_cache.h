@@ -3,7 +3,12 @@
 
 #include "jsb_internal_pch.h"
 #include "jsb_source_map.h"
+// 4.8 起 RegEx/RegExMatch 挪进了引擎核心，4.7 及更早还在 regex 模块里。
+#if __has_include("core/string/regex.h")
+#include "core/string/regex.h"
+#else
 #include "modules/regex/regex.h"
+#endif
 
 namespace jsb::internal
 {

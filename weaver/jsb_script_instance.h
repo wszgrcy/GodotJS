@@ -37,7 +37,14 @@ public:
 
 #pragma region ScriptIntance Implementation
     virtual Object* get_owner() override { return owner_; }
+#if GODOT_4_8_OR_NEWER
+    // 4.8 把虚函数 get_script() 的返回值从 Ref<Script> 改成了裸指针 Script*，
+    // JS 侧自己取脚本还是走 get_js_script()，不走虚函数。
+    virtual Script* get_script() const override { return script_.ptr(); }
+#else
     virtual Ref<Script> get_script() const override { return script_; }
+#endif
+    Ref<GodotJSScript> get_js_script() const { return script_; }
     virtual ScriptLanguage* get_language() override { return script_->get_language(); }
 #pragma endregion
 

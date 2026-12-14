@@ -24,7 +24,11 @@ Error ResourceFormatSaverGodotJSScript::save(const Ref<Resource>& p_resource, co
     if (ScriptServer::is_reload_scripts_on_save_enabled())
     {
         // WTF??
+#if GODOT_4_8_OR_NEWER
+        GodotJSScriptLanguage::get_singleton()->reload_tool_script(p_resource);
+#else
         GodotJSScriptLanguage::get_singleton()->reload_tool_script(p_resource, true);
+#endif
     }
 
     return OK;

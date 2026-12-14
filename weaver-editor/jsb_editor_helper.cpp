@@ -124,7 +124,12 @@ Dictionary GodotJSEditorHelper::_build_node_type_descriptor(jsb::JSEnvironment& 
     }
 
     ScriptInstance* script_instance = p_node->get_script_instance();
+#if GODOT_4_8_OR_NEWER
+    // 4.8 起 ScriptInstance::get_script() 返回裸指针 Script*，不用再解引用
+    GodotJSScript* script = script_instance != nullptr ? Object::cast_to<GodotJSScript>(script_instance->get_script()) : nullptr;
+#else
     GodotJSScript* script = script_instance != nullptr ? Object::cast_to<GodotJSScript>(*script_instance->get_script()) : nullptr;
+#endif
 
     if (script != nullptr)
     {
@@ -344,7 +349,11 @@ Dictionary GodotJSEditorHelper::get_resource_type_descriptor(const String& p_pat
     }
 
     ScriptInstance* script_instance = resource->get_script_instance();
+#if GODOT_4_8_OR_NEWER
+    GodotJSScript* script = script_instance != nullptr ? Object::cast_to<GodotJSScript>(script_instance->get_script()) : nullptr;
+#else
     GodotJSScript* script = script_instance != nullptr ? Object::cast_to<GodotJSScript>(*script_instance->get_script()) : nullptr;
+#endif
 
     if (script != nullptr)
     {

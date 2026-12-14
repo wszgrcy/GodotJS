@@ -544,13 +544,28 @@ console.assert(!gd.is_instance_valid(inst));
     TEST_CASE("[jsb] RefCounted objects")
     {
         // `Ref` owns the object on any engine version (4.7's `memnew` already returns a `Ref` for `RefCounted`s)
+#if GODOT_4_8_OR_NEWER
+        // 4.8 起引擎移除了 WeakRef。这个用例只需要“不加引用计数地观察对象还活着没”，
+        // 改用 ObjectID 跟踪：对象销毁后 get_instance 会返回 nullptr。
+        struct WeakRefCompat {
+            ObjectID id;
+            void set_ref(const Ref<FileAccess>& p_ref) { id = p_ref->get_instance_id(); }
+            bool alive() const { return ::ObjectDB::get_instance<FileAccess>(id) != nullptr; }
+        };
+        WeakRefCompat weak_ref;
+#else
         Ref<WeakRef> weak_ref = memnew(WeakRef);
+#endif
         {
             GodotJSScriptLanguageIniter initer;
 
             const std::shared_ptr<Environment> env = GodotJSScriptLanguage::get_singleton()->get_environment();
             Ref<FileAccess> file = FileAccess::open("./.godot/junk.txt", FileAccess::WRITE);
+#if GODOT_4_8_OR_NEWER
+            weak_ref.set_ref(file);
+#else
             weak_ref->set_ref(file);
+#endif
             CHECK(file->get_reference_count() == 1);
             {
                 JSB_TESTS_EXECUTION_SCOPE(env.get());
@@ -562,7 +577,11 @@ console.assert(!gd.is_instance_valid(inst));
                 env->get_context()->Global()->Set(context, impl::Helper::new_string(isolate, "file"), rval).Check();
                 CHECK(file->get_reference_count() == 2);
                 file.unref();
+#if GODOT_4_8_OR_NEWER
+                CHECK(weak_ref.alive());
+#else
                 CHECK(!weak_ref->get_ref().is_null());
+#endif
             }
             {
                 Error err;
@@ -574,7 +593,11 @@ file = undefined;
             }
         }
         // There is no strong reference anymore, therefore the FileAccess object should have been deleted by JS GC.
+#if GODOT_4_8_OR_NEWER
+        CHECK(!weak_ref.alive());
+#else
         CHECK(weak_ref->get_ref().is_null());
+#endif
     }
 
     /**

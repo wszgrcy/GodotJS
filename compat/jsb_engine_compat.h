@@ -131,7 +131,13 @@ jsb_force_inline StringName _scs_create(const char (&literal)[N], bool p_static)
 #include "main/main.h"
 #include "main/performance.h"
 
+// 4.8 起 RegEx/RegExMatch 从 regex 模块挪进了引擎核心（core/string/regex.h），
+// 4.7 及更早还在 modules/regex/regex.h，按哪个存在取哪个。
+#if __has_include("core/string/regex.h")
+#include "core/string/regex.h"
+#else
 #include "modules/regex/regex.h"
+#endif
 
 #include "scene/main/node.h"
 #include "scene/resources/packed_scene.h"
@@ -208,7 +214,9 @@ namespace jsb::compat
     //
     // 4.7's `GDType::EnumInfo` already pairs each constant name with its value; 4.6 stored the
     // names only, so the shim below restores the values from `constant_map`.
-#if GODOT_4_7_OR_NEWER
+#if GODOT_4_8_OR_NEWER
+    using EnumInfoCompat = GDType::EnumInfo;
+#elif GODOT_4_7_OR_NEWER
     using EnumInfoCompat = GDType::EnumInfo;
 #else
     struct EnumInfoCompat
@@ -255,21 +263,50 @@ namespace jsb::compat
 #endif
     }
 
+#if GODOT_4_8_OR_NEWER
+    // 4.8 把常量表拆掉了：每个整数常量是成员表（members()）里一条带类型标记的记录，
+    // 没有现成的 map 可以返回，只能现扫一遍建出来。传值返回，调用方照旧接住迭代。
+    inline JsbConstantMap get_class_constants(const ClassDB::ClassInfo* p_class_info)
+    {
+        CRASH_COND(p_class_info == nullptr);
+        CRASH_COND(p_class_info->gdtype == nullptr);
+        JsbConstantMap constants;
+        for (const KeyValue<StringName, GDType::Member>& pair : p_class_info->gdtype->members(true))
+        {
+            if (pair.value.type == GDType::Member::Type::INTEGER_CONSTANT)
+            {
+                constants.insert(pair.key, pair.value.payload.integer_constant.value);
+            }
+        }
+        return constants;
+    }
+#elif GODOT_4_7_OR_NEWER
     inline jsb_force_inline const JsbConstantMap& get_class_constants(const ClassDB::ClassInfo* p_class_info)
     {
         CRASH_COND(p_class_info == nullptr);
-#if GODOT_4_7_OR_NEWER
         CRASH_COND(p_class_info->gdtype == nullptr);
         return p_class_info->gdtype->get_integer_constant_map(true);
-#else
-        return p_class_info->constant_map;
-#endif
     }
+#else
+    inline jsb_force_inline const JsbConstantMap& get_class_constants(const ClassDB::ClassInfo* p_class_info)
+    {
+        CRASH_COND(p_class_info == nullptr);
+        return p_class_info->constant_map;
+    }
+#endif
 
     inline jsb_force_inline size_t get_class_enum_count(const ClassDB::ClassInfo* p_class_info)
     {
         CRASH_COND(p_class_info == nullptr);
-#if GODOT_4_7_OR_NEWER
+#if GODOT_4_8_OR_NEWER
+        CRASH_COND(p_class_info->gdtype == nullptr);
+        size_t count = 0;
+        for (const KeyValue<StringName, GDType::Member>& pair : p_class_info->gdtype->members(true))
+        {
+            count += pair.value.type == GDType::Member::Type::ENUM ? 1 : 0;
+        }
+        return count;
+#elif GODOT_4_7_OR_NEWER
         CRASH_COND(p_class_info->gdtype == nullptr);
         return p_class_info->gdtype->get_enum_map(true).size();
 #else
@@ -280,7 +317,15 @@ namespace jsb::compat
     inline jsb_force_inline size_t get_class_signal_count(const ClassDB::ClassInfo* p_class_info)
     {
         CRASH_COND(p_class_info == nullptr);
-#if GODOT_4_7_OR_NEWER
+#if GODOT_4_8_OR_NEWER
+        CRASH_COND(p_class_info->gdtype == nullptr);
+        size_t count = 0;
+        for (const KeyValue<StringName, GDType::Member>& pair : p_class_info->gdtype->members(true))
+        {
+            count += pair.value.type == GDType::Member::Type::SIGNAL ? 1 : 0;
+        }
+        return count;
+#elif GODOT_4_7_OR_NEWER
         CRASH_COND(p_class_info->gdtype == nullptr);
         return p_class_info->gdtype->get_signal_map(true).size();
 #else
@@ -293,7 +338,18 @@ namespace jsb::compat
     jsb_force_inline void for_each_class_signal(const ClassDB::ClassInfo* p_class_info, const TCallable& p_callable)
     {
         CRASH_COND(p_class_info == nullptr);
-#if GODOT_4_7_OR_NEWER
+#if GODOT_4_8_OR_NEWER
+        CRASH_COND(p_class_info->gdtype == nullptr);
+        for (const KeyValue<StringName, GDType::Member>& pair : p_class_info->gdtype->members(true))
+        {
+            if (pair.value.type == GDType::Member::Type::SIGNAL)
+            {
+                const MethodInfo* signal = pair.value.payload.signal;
+                CRASH_COND(signal == nullptr);
+                p_callable(pair.key, *signal);
+            }
+        }
+#elif GODOT_4_7_OR_NEWER
         CRASH_COND(p_class_info->gdtype == nullptr);
         for (const KeyValue<StringName, const MethodInfo*>& pair : p_class_info->gdtype->get_signal_map(true))
         {
@@ -313,7 +369,18 @@ namespace jsb::compat
     jsb_force_inline void for_each_class_enum(const ClassDB::ClassInfo* p_class_info, const TCallable& p_callable)
     {
         CRASH_COND(p_class_info == nullptr);
-#if GODOT_4_7_OR_NEWER
+#if GODOT_4_8_OR_NEWER
+        CRASH_COND(p_class_info->gdtype == nullptr);
+        for (const KeyValue<StringName, GDType::Member>& pair : p_class_info->gdtype->members(true))
+        {
+            if (pair.value.type == GDType::Member::Type::ENUM)
+            {
+                const GDType::EnumInfo* enum_info = pair.value.payload.enum_info;
+                CRASH_COND(enum_info == nullptr);
+                p_callable(pair.key, *enum_info);
+            }
+        }
+#elif GODOT_4_7_OR_NEWER
         CRASH_COND(p_class_info->gdtype == nullptr);
         for (const KeyValue<StringName, const GDType::EnumInfo*>& pair : p_class_info->gdtype->get_enum_map(true))
         {
@@ -333,6 +400,108 @@ namespace jsb::compat
                 enum_info.values.append(KeyValue<StringName, int64_t>(constant_name, *constant_value));
             }
             p_callable(pair.key, enum_info);
+        }
+#endif
+    }
+
+    inline jsb_force_inline size_t get_class_method_count(const ClassDB::ClassInfo* p_class_info)
+    {
+        CRASH_COND(p_class_info == nullptr);
+#if GODOT_4_8_OR_NEWER
+        CRASH_COND(p_class_info->gdtype == nullptr);
+        size_t count = 0;
+        for (const KeyValue<StringName, GDType::Member>& pair : p_class_info->gdtype->members(true))
+        {
+            count += pair.value.type == GDType::Member::Type::METHOD ? 1 : 0;
+        }
+        return count;
+#else
+        return p_class_info->method_map.size();
+#endif
+    }
+
+    // p_callable: void (const StringName& p_name, const MethodBind* p_method)
+    template <typename TCallable>
+    jsb_force_inline void for_each_class_method(const ClassDB::ClassInfo* p_class_info, const TCallable& p_callable)
+    {
+        CRASH_COND(p_class_info == nullptr);
+#if GODOT_4_8_OR_NEWER
+        CRASH_COND(p_class_info->gdtype == nullptr);
+        for (const KeyValue<StringName, GDType::Member>& pair : p_class_info->gdtype->members(true))
+        {
+            if (pair.value.type == GDType::Member::Type::METHOD)
+            {
+                const MethodBind* method = pair.value.payload.method;
+                CRASH_COND(method == nullptr);
+                p_callable(pair.key, method);
+            }
+        }
+#else
+        for (const KeyValue<StringName, MethodBind*>& pair : p_class_info->method_map)
+        {
+            p_callable(pair.key, pair.value);
+        }
+#endif
+    }
+
+    // 把一个属性的 getter/setter 信息收拢成旧版 `ClassDB::PropertySetGet` 的样子，
+    // 调用方不必感知版本差异。4.8 不再单独存 getter/setter 方法名，从 MethodBind 里补回来。
+    struct PropertySetGetCompat
+    {
+        int index = -1;
+        StringName setter;
+        StringName getter;
+        MethodBind* _setptr = nullptr;
+        MethodBind* _getptr = nullptr;
+        Variant::Type type = Variant::NIL;
+        const PropertyInfo* property_info = nullptr;
+    };
+
+    // p_callable: void (const StringName& p_name, const PropertySetGetCompat& p_getset)
+    template <typename TCallable>
+    jsb_force_inline void for_each_class_property(const ClassDB::ClassInfo* p_class_info, const TCallable& p_callable)
+    {
+        CRASH_COND(p_class_info == nullptr);
+#if GODOT_4_8_OR_NEWER
+        CRASH_COND(p_class_info->gdtype == nullptr);
+        for (const KeyValue<StringName, GDType::Member>& pair : p_class_info->gdtype->members(true))
+        {
+            if (pair.value.type != GDType::Member::Type::PROPERTY)
+            {
+                continue;
+            }
+            const GDType::Member::Property& property = pair.value.payload.property;
+            PropertySetGetCompat getset;
+            getset.index = property.index;
+            getset._setptr = const_cast<MethodBind*>(property.setter);
+            getset._getptr = const_cast<MethodBind*>(property.getter);
+            if (property.setter)
+            {
+                getset.setter = property.setter->get_name();
+            }
+            if (property.getter)
+            {
+                getset.getter = property.getter->get_name();
+            }
+            if (property.property_info)
+            {
+                getset.property_info = property.property_info;
+                getset.type = property.property_info->type;
+            }
+            p_callable(pair.key, getset);
+        }
+#else
+        for (const KeyValue<StringName, ClassDB::PropertySetGet>& pair : p_class_info->property_setget)
+        {
+            PropertySetGetCompat getset;
+            getset.index = pair.value.index;
+            getset.setter = pair.value.setter;
+            getset.getter = pair.value.getter;
+            getset._setptr = pair.value._setptr;
+            getset._getptr = pair.value._getptr;
+            getset.type = pair.value.type;
+            getset.property_info = p_class_info->property_map.getptr(pair.key);
+            p_callable(pair.key, getset);
         }
 #endif
     }

@@ -932,7 +932,10 @@ env_jsb = env_modules.Clone()
 module_obj = []
 
 print(f"godot engine: {version_info['major']}.{version_info['minor']}")
-check("regex" in env.module_list, "Currently, the 'regex' module is required for using GodotJS. Please rebuild the engine with it enabled.")
+# Godot 4.8 起 RegEx 挪进了引擎核心，独立的 regex 模块不再存在；
+# 4.7 及更早才需要 regex 模块（jsb_source_map_cache 的栈帧源码定位用）。
+if not check_godot_version_newer_than(4, 8, 0):
+    check("regex" in env.module_list, "Currently, the 'regex' module is required for using GodotJS. Please rebuild the engine with it enabled.")
 
 def use_cxx20_for_v8_headers():
     '''V8's headers (both the 15.x bundle and the one Node brings) refuse C++17:

@@ -172,7 +172,7 @@ namespace jsb
             set_field(isolate, context, object, "type", property_info.type);
         }
 
-        void build_property_info(v8::Isolate* isolate, const v8::Local<v8::Context>& context, const StringName& property_name, const ClassDB::PropertySetGet& getset_info, const v8::Local<v8::Object>& object)
+        void build_property_info(v8::Isolate* isolate, const v8::Local<v8::Context>& context, const StringName& property_name, const compat::PropertySetGetCompat& getset_info, const v8::Local<v8::Object>& object)
         {
             set_field(isolate, context, object, "internal_name", property_name);
             set_field(isolate, context, object, "name", internal::NamingUtil::get_member_name(property_name));
@@ -366,26 +366,25 @@ namespace jsb
             // class: properties
             {
                 JSB_HANDLE_SCOPE(isolate);
-                // intentionally new array without a length from `class_info.property_setget.size()`,
+                // intentionally new array without a length from the property count,
                 // because ignoring items causes holes in the "properties" array which would be `undefined`
                 v8::Local<v8::Array> properties_obj = v8::Array::New(isolate);
                 set_field(isolate, context, class_info_obj, "properties", properties_obj);
                 int index = 0;
-                for (const KeyValue<StringName, ClassDB::PropertySetGet>& pair : class_info.property_setget)
+                compat::for_each_class_property(&class_info, [&](const StringName& p_property_key, const compat::PropertySetGetCompat& getset_info)
                 {
-                    if (internal::StringNames::get_singleton().is_ignored(pair.key)) continue;
+                    if (internal::StringNames::get_singleton().is_ignored(p_property_key)) return;
 
+                    const StringName& property_name = p_property_key;
                     JSB_HANDLE_SCOPE(isolate);
-                    const StringName& property_name = pair.key;
-                    const ClassDB::PropertySetGet& getset_info = pair.value;
-                    const PropertyInfo& property_info = class_info.property_map.get(property_name);
+                    const PropertyInfo& property_info = *getset_info.property_info;
                     v8::Local<v8::Object> getset_info_obj = v8::Object::New(isolate);
                     v8::Local<v8::Object> property_info_obj = v8::Object::New(isolate);
                     set_field(isolate, context, getset_info_obj, "info", property_info_obj);
                     build_property_info(isolate, context, property_info, property_info_obj, false);
                     build_property_info(isolate, context, property_name, getset_info, getset_info_obj);
                     properties_obj->Set(context, index++, getset_info_obj).Check();
-                    if (pair.value.index >= 0)
+                    if (getset_info.index >= 0)
                     {
                         // we do not exclude get/set methods in this case, because the method may not be covered by all properties
                     }
@@ -402,7 +401,7 @@ namespace jsb
                         }
 #endif
                     }
-                }
+                });
             }
 
             // class: methods
@@ -411,22 +410,21 @@ namespace jsb
 #if JSB_EXCLUDE_GETSET_METHODS
                 constexpr int len = 0;
 #else
-                const int len = (int) class_info.method_map.size();
+                const int len = (int) compat::get_class_method_count(&class_info);
 #endif
                 const v8::Local<v8::Array> methods_obj = v8::Array::New(isolate, len);
                 set_field(isolate, context, class_info_obj, "methods", methods_obj);
                 int index = 0;
-                for (const KeyValue<StringName, MethodBind*>& pair : class_info.method_map)
+                compat::for_each_class_method(&class_info, [&](const StringName& p_method_key, MethodBind const * const method_bind)
                 {
 #if JSB_EXCLUDE_GETSET_METHODS
-                    if (omitted_methods.has(pair.key)) continue;
+                    if (omitted_methods.has(p_method_key)) return;
 #endif
                     JSB_HANDLE_SCOPE(isolate);
-                    MethodBind const * const method_bind = pair.value;
                     v8::Local<v8::Object> method_info_obj = v8::Object::New(isolate);
                     build_method_info(isolate, context, method_bind, method_info_obj);
                     methods_obj->Set(context, index++, method_info_obj).Check();
-                }
+                });
             }
 
             // class: rpc methods
@@ -440,27 +438,25 @@ namespace jsb
                 {
                     int index = 0;
 
-                    for (const KeyValue<StringName, MethodBind*>& pair : class_info.method_map)
+                    compat::for_each_class_method(&class_info, [&](const StringName& p_method_key, MethodBind const * const method_bind)
                     {
-                        MethodBind const * const method_bind = pair.value;
-
                         if (method_bind->is_static())
                         {
-                            continue;
+                            return;
                         }
 
-                        const StringName exposed_method_name = internal::NamingUtil::get_member_name(pair.key);
+                        const StringName exposed_method_name = internal::NamingUtil::get_member_name(p_method_key);
 
-                        if (!class_rpc_methods->has(pair.key) && !class_rpc_methods->has(exposed_method_name))
+                        if (!class_rpc_methods->has(p_method_key) && !class_rpc_methods->has(exposed_method_name))
                         {
-                            continue;
+                            return;
                         }
 
                         JSB_HANDLE_SCOPE(isolate);
                         v8::Local<v8::Object> method_info_obj = v8::Object::New(isolate);
                         build_method_info(isolate, context, method_bind, method_info_obj);
                         rpc_methods_obj->Set(context, index++, method_info_obj).Check();
-                    }
+                    });
                 }
             }
 

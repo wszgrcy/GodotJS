@@ -786,7 +786,7 @@ namespace jsb
                 {
                     // need to strongly reference the owner object if it's RefCounted. we use Variant for simplicity
                     const Variant holder = p_pointer;
-                    const Ref<GodotJSScript> script = script_instance->get_script();
+                    const Ref<GodotJSScript> script = script_instance->get_js_script();
                     jsb_check(script.is_valid());
                     JSB_LOG(Verbose, "displace a shadow script instance %s (%s)", (uintptr_t) p_pointer, script->get_path());
                     List<Pair<StringName, Variant>> state;

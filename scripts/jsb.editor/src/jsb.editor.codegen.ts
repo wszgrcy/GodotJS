@@ -64,17 +64,23 @@ function chain_mutators(...mutators: Array<(line: string) => string>) {
         return mutators.reduce((line, mutator) => mutator(line), line);
     };
 }
-function mutate_parameter_type(name: string, type: string) {
-    name = names.get_parameter(name);
+function mutate_parameter_type(name: string | string[], type: string) {
+    // name 可以给多个：引擎在不同版本里改过参数名（比如 4.8 把 Array.all/any/filter/map
+    // 的 `method` 改成了 `callable`），按顺序逐个试，命中哪个用哪个。
+    const candidates = (Array.isArray(name) ? name : [name]).map((n) => names.get_parameter(n));
     return function (line: string) {
-        const replaced = line.replace(
-            new RegExp(`([,(] *)${name.replace(/\./g, "\\.")}\\??: .+?( ?[,)/])`, "g"),
-            `$1${name}: ${type}$2`,
-        );
-        if (replaced === line) {
-            throw new Error(`Failed to mutate "${name}" parameter's type: ${line}`);
+        for (const candidate of candidates) {
+            const replaced = line.replace(
+                new RegExp(`([,(] *)${candidate.replace(/\./g, "\\.")}\\??: .+?( ?[,)/])`, "g"),
+                `$1${candidate}: ${type}$2`,
+            );
+            if (replaced !== line) {
+                return replaced;
+            }
         }
-        return replaced;
+        // 注意：这里不能用带反斜杠转义的写法，引擎会把本文件交给 Node 剥离类型，
+        // 模板字符串 ${} 里的 \" 会让剥离器直接报语法错误。
+        throw new Error(`Failed to mutate '${candidates.join("' / '")}' parameter's type: ${line}`);
     };
 }
 function mutate_return_type(type: string) {
@@ -359,14 +365,14 @@ const TypeMutations: Record<string, TypeMutation> = {
                 "func",
                 "Callable<(a: GArrayElement<T>, b: GArrayElement<T>) => boolean>",
             ),
-            all: mutate_parameter_type("method", "Callable<(value: GArrayElement<T>) => boolean>"),
-            any: mutate_parameter_type("method", "Callable<(value: GArrayElement<T>) => boolean>"),
+            all: mutate_parameter_type(["method", "callable"], "Callable<(value: GArrayElement<T>) => boolean>"),
+            any: mutate_parameter_type(["method", "callable"], "Callable<(value: GArrayElement<T>) => boolean>"),
             filter: chain_mutators(
-                mutate_parameter_type("method", "Callable<(value: GArrayElement<T>) => boolean>"),
+                mutate_parameter_type(["method", "callable"], "Callable<(value: GArrayElement<T>) => boolean>"),
                 mutate_return_type("GArray<GArrayElement<T>>"),
             ),
             map: chain_mutators(
-                mutate_parameter_type("method", "Callable<(value: GArrayElement<T>) => U>"),
+                mutate_parameter_type(["method", "callable"], "Callable<(value: GArrayElement<T>) => U>"),
                 mutate_return_type("GArray<U>"),
                 mutate_template("U extends GAny"),
             ),

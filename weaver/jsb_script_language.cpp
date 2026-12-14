@@ -411,6 +411,33 @@ Script* GodotJSScriptLanguage::create_script() const
 }
 #endif
 
+#if GODOT_4_8_OR_NEWER && defined(TOOLS_ENABLED)
+bool GodotJSEditorLanguage::validate(const String& p_code, const String& p_path, List<ScriptError>* r_errors, List<Warning>* r_warnings, List<String>* r_functions, HashSet<int>* r_safe_lines) const
+{
+    GodotJSScriptLanguage* self = GodotJSScriptLanguage::get_singleton();
+    if (self && self->environment_ && self->environment_->validate_script(p_path))
+    {
+        return true;
+    }
+
+    //TODO parse error info
+    ScriptError err;
+    err.start_line = 0;
+    err.message = "NOT_IMPLEMENTED";
+    if (r_errors)
+    {
+        r_errors->push_back(err);
+    }
+    return false;
+}
+
+EditorLanguage* GodotJSScriptLanguage::get_editor_language()
+{
+    // 引擎约定这里不能返回 nullptr；实现无状态，给一个常驻实例就够。
+    static GodotJSEditorLanguage editor_language;
+    return &editor_language;
+}
+#else
 bool GodotJSScriptLanguage::validate(const String& p_script, const String& p_path, List<String>* r_functions, List<ScriptError>* r_errors, List<Warning>* r_warnings, HashSet<int>* r_safe_lines) const
 {
     if (environment_->validate_script(p_path))
@@ -426,6 +453,7 @@ bool GodotJSScriptLanguage::validate(const String& p_script, const String& p_pat
     r_errors->push_back(err);
     return false;
 }
+#endif
 
 Ref<Script> GodotJSScriptLanguage::make_template(const String& p_template, const String& p_class_name, const String& p_base_class_name) const
 {
@@ -454,7 +482,11 @@ Vector<ScriptLanguage::ScriptTemplate> GodotJSScriptLanguage::get_built_in_templ
 }
 
 #if GODOT_4_3_OR_NEWER
+#if GODOT_4_8_OR_NEWER
+void GodotJSScriptLanguage::reload_scripts(const Array& p_scripts)
+#else
 void GodotJSScriptLanguage::reload_scripts(const Array& p_scripts, bool p_soft_reload)
+#endif
 {
     JSB_LOG(Verbose, "TODO [GodotJSScriptLanguage::reload_scripts] NOT IMPLEMENTED");
 }
@@ -471,12 +503,17 @@ void GodotJSScriptLanguage::reload_all_scripts()
     JSB_LOG(Verbose, "TODO [GodotJSScriptLanguage::reload_all_scripts] temporarily ignored because it's only called from `RemoteDebugger`");
 }
 
+#if GODOT_4_8_OR_NEWER
+void GodotJSScriptLanguage::reload_tool_script(const Ref<Script>& p_script)
+#else
 void GodotJSScriptLanguage::reload_tool_script(const Ref<Script>& p_script, bool p_soft_reload)
+#endif
 {
     //TODO temporarily ignored because it's only called from `ResourceSaver` (we usually write typescripts in vscode)
     JSB_LOG(Verbose, "TODO [GodotJSScriptLanguage::reload_tool_script] temporarily ignored because it's only called from `ResourceSaver` (we usually write typescripts in vscode)");
 }
 
+#if !GODOT_4_8_OR_NEWER
 void GodotJSScriptLanguage::get_recognized_extensions(List<String>* p_extensions) const
 {
     // `.ts` 与 `.js` 同构：都是直接运行、直接挂在节点上的脚本源文件。
@@ -485,6 +522,7 @@ void GodotJSScriptLanguage::get_recognized_extensions(List<String>* p_extensions
     p_extensions->push_back(JSB_COMMONJS_EXT);
     p_extensions->push_back(JSB_MODULE_EXT);
 }
+#endif
 
 
 #if GODOT_4_4_OR_NEWER

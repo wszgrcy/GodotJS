@@ -41,20 +41,19 @@ namespace jsb
             HashSet<StringName> omitted_methods;
 #endif
             // class: properties (getset)
-            for (const KeyValue<StringName, ::ClassDB::PropertySetGet>& pair : p_class_info->property_setget)
+            compat::for_each_class_property(p_class_info, [&](const StringName& p_property_key, const compat::PropertySetGetCompat& getset_info)
             {
-                if (internal::StringNames::get_singleton().is_ignored(pair.key)) continue;
+                if (internal::StringNames::get_singleton().is_ignored(p_property_key)) return;
 
-                const StringName& property_name = internal::NamingUtil::get_member_name(pair.key);
-                const ::ClassDB::PropertySetGet& getset_info = pair.value;
+                const StringName& property_name = internal::NamingUtil::get_member_name(p_property_key);
 
-                if (pair.value.index >= 0)
+                if (getset_info.index >= 0)
                 {
                     const int remap_index = (int) p_env->get_variant_info_collection().properties2.size();
                     internal::FPropertyInfo2 property_info2;
                     property_info2.getter_func = getset_info._getptr;
                     property_info2.setter_func = getset_info._setptr;
-                    property_info2.index = pair.value.index;
+                    property_info2.index = getset_info.index;
                     p_env->get_variant_info_collection().properties2.append(property_info2);
 
                     class_builder.Instance().Property(property_name,
@@ -73,23 +72,22 @@ namespace jsb
                     // `name` 例外：`get_name()` / `set_name()` 是 Godot 里最常用的写法，
                     // 绑上属性也不能把这两个方法摘掉 —— GDScript 那边属性和方法本来就同时可用，
                     // 这里保持一致，否则存量代码会整片 `set_name is not a function`。
-                    if (pair.key != internal::StringNames::get_singleton().sn_name)
+                    if (p_property_key != internal::StringNames::get_singleton().sn_name)
                     {
                         if (internal::VariantUtil::is_valid_name(getset_info.getter)) omitted_methods.insert(getset_info.getter);
                         if (internal::VariantUtil::is_valid_name(getset_info.setter)) omitted_methods.insert(getset_info.setter);
                     }
 #endif
                 }
-            }
+            });
 
             // class: methods
-            for (const KeyValue<StringName, MethodBind*>& pair : p_class_info->method_map)
+            compat::for_each_class_method(p_class_info, [&](const StringName& p_method_key, const MethodBind* method_bind)
             {
 #if JSB_EXCLUDE_GETSET_METHODS
-                if (omitted_methods.has(pair.key)) continue;
+                if (omitted_methods.has(p_method_key)) return;
 #endif
-                const StringName& method_name = internal::NamingUtil::get_member_name(pair.key);
-                const MethodBind* method_bind = pair.value;
+                const StringName& method_name = internal::NamingUtil::get_member_name(p_method_key);
 
                 if (method_bind->is_static())
                 {
@@ -99,7 +97,7 @@ namespace jsb
                 {
                     class_builder.Instance().Method(method_name, _godot_object_method, (void*) method_bind);
                 }
-            }
+            });
 
              if (compat::get_class_name(p_class_info) == jsb_string_name(Object))
              {
