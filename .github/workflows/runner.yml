@@ -87,4 +87,4 @@ jobs:
     uses: ./.github/workflows/misc_release.yml
     secrets: inherit
     with:
-      versions: '4.7.2, 4.8'
+      versions: '4.8'
