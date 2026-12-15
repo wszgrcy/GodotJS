@@ -33,25 +33,43 @@ jobs:
         id: names
         run: |
           echo "tag=$(node -p "require('./package.json').version")" >> $GITHUB_OUTPUT
-          echo "artifact=*-${{ inputs.versions }}-*" >> $GITHUB_OUTPUT
 
       - name: 📝 Release notes
-        run: pnpm ci:publish ${{ inputs.versions }}
+        run: pnpm ci:publish '${{ inputs.versions }}'
 
       - name: ⏬ Download all builds
         uses: actions/download-artifact@v8
         with:
-          pattern: ${{ steps.names.outputs.artifact }}
+          # 不用把 versions 拼进 glob：'4.7.2, 4.8' 会拼出 '*-4.7.2, 4.8-*'
+          # 这种匹配不到任何东西的单个模式。直接下全部，打包时再按版本号筛。
+          pattern: '*'
           path: dist
 
       - name: 📦 Pack each build as zip
         run: |
+          # 产物名形如 linux-editor-4.7.2-node，版本号两侧都有 '-' 分隔；
+          # 只有名字里含 inputs.versions 中某个版本的才打包，其余删除。
           cd dist
+          IFS=',' read -ra versions <<< "${{ inputs.versions }}"
           for dir in */; do
             name="${dir%/}"
-            ( cd "$name" && zip -qr "../$name.zip" . )
+            keep=no
+            for v in "${versions[@]}"; do
+              v="$(echo "$v" | xargs)"
+              case "$name" in
+                *"-$v-"*) keep=yes ;;
+              esac
+            done
+            if [ "$keep" = yes ]; then
+              ( cd "$name" && zip -qr "../$name.zip" . )
+            fi
             rm -rf "$name"
           done
+          # 一个都没打出来就停下来，不能发一个空资产的 release。
+          if ! ls *.zip >/dev/null 2>&1; then
+            echo "::error::no artifacts matched versions '${{ inputs.versions }}'"
+            exit 1
+          fi
           ls -lh
 
       - name: 🚢 Publish release with assets
