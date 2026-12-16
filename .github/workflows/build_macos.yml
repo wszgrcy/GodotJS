@@ -144,15 +144,24 @@ jobs:
       - name: Setup Vulkan SDK
         id: vulkan-sdk
         run: |
-          if sh misc/scripts/install_vulkan_sdk_macos.sh; then
-            echo "VULKAN_ENABLED=yes" >> "$GITHUB_OUTPUT"
-            latest_sdk="$(ls -dt "$HOME"/VulkanSDK/* 2>/dev/null | head -n1 || true)"
-            echo "VULKAN_SDK_PATH=$latest_sdk" >> "$GITHUB_OUTPUT"
+          # 固定 Vulkan SDK 版本：LunarG 从 1.4.370.0 起不再捆绑 MoltenVK，
+          # 引擎的 scons 检测会失败；1.4.363.1 是最后一个自带 MoltenVK 的版本。
+          # 官方 install_vulkan_sdk_macos.sh 写死下载 latest，所以这里按版本直装。
+          PINNED_SDK=1.4.363.1
+          if [ -d "$HOME/VulkanSDK/$PINNED_SDK" ]; then
+            echo "Vulkan SDK $PINNED_SDK already installed."
+          elif curl -fL "https://sdk.lunarg.com/sdk/download/$PINNED_SDK/mac/vulkan-sdk.zip" -o /tmp/vulkan-sdk.zip &&
+               unzip -q /tmp/vulkan-sdk.zip -d /tmp &&
+               /tmp/vulkansdk-macOS-$PINNED_SDK.app/Contents/MacOS/vulkansdk-macOS-$PINNED_SDK --accept-licenses --default-answer --confirm-command install; then
+            rm -rf /tmp/vulkansdk-macOS-$PINNED_SDK.app /tmp/vulkan-sdk.zip
           else
             echo "::warning::macOS: Vulkan SDK installation failed, building without Vulkan support."
             echo "VULKAN_ENABLED=no" >> "$GITHUB_OUTPUT"
             echo "VULKAN_SDK_PATH=" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          echo "VULKAN_ENABLED=yes" >> "$GITHUB_OUTPUT"
+          echo "VULKAN_SDK_PATH=$HOME/VulkanSDK/$PINNED_SDK" >> "$GITHUB_OUTPUT"
         continue-on-error: true
 
       # ANGLE gives the Compatibility renderer a GLES-over-Metal path. Without it
